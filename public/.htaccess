@@ -1,0 +1,46 @@
+DirectoryIndex __proxy.php index.html
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  # Block direct access to .htaccess
+  RewriteRule ^\.htaccess$ - [F,L]
+
+  # Allow internal rewrite target __proxy.php
+  RewriteRule ^__proxy\.php$ - [L]
+
+  # Same-origin proxy health and homepage endpoints
+  RewriteRule ^__proxy_health$ __proxy.php?__xyz_mode=health [L,QSA]
+  RewriteRule ^__proxy_home$ __proxy.php?__xyz_mode=home [L,QSA]
+
+  # Offload static upstream Next.js chunks, optimized images, and brand assets directly to 11xbdt.live
+  # (Prevents 40+ simultaneous PHP/cURL processes from exhausting CloudLinux Entry Processes / triggering 503)
+  RewriteCond %{HTTP:rsc} !=1
+  RewriteCond %{QUERY_STRING} !(^|&)_rsc=
+  RewriteCond %{HTTP:next-router-state-tree} ^$
+  RewriteCond %{HTTP:next-action} ^$
+  RewriteRule ^(_next/static/|_next/image|brand/|assets/images/)(.*)$ https://11xbdt.live/$1$2 [R=302,L,QSA,NE]
+
+  # Pass Next.js App Router RSC / Server-Action requests directly to 11xbdt.live
+  RewriteCond %{HTTP:rsc} =1 [OR]
+  RewriteCond %{QUERY_STRING} (^|&)_rsc= [OR]
+  RewriteCond %{HTTP:next-router-state-tree} . [OR]
+  RewriteCond %{HTTP:next-action} .
+  RewriteRule ^(.*)$ __proxy.php [L,QSA]
+
+  # Serve root / and /index.html via __proxy.php BEFORE -f check so DirectoryIndex never bypasses __XYZ_PROXY_ACTIVE__
+  RewriteRule ^$ __proxy.php?__xyz_mode=spa [L,QSA]
+  RewriteRule ^index\.html$ __proxy.php?__xyz_mode=spa [L,QSA]
+
+  # Serve local Vite build assets & static files directly (except upstream /assets/images/*)
+  RewriteCond %{REQUEST_URI} !^/assets/images/ [NC]
+  RewriteCond %{REQUEST_FILENAME} -f
+  RewriteRule ^ - [L]
+
+  # Serve local React SPA routes via __proxy.php so __XYZ_PROXY_ACTIVE__ is injected
+  RewriteRule ^(admin|register|deposit|withdraw|status|profile|how-it-works|contact|terms|privacy|rules|casino-rules|kyc|responsible-gaming|about|self-exclusion|underage-policy)(/.*)?$ __proxy.php?__xyz_mode=spa [L,QSA]
+
+  # Proxy all upstream routes (/login, /user/*, /_next/*, /brand/*, /assets/images/*, /api/*)
+  RewriteRule ^(.*)$ __proxy.php [L,QSA]
+</IfModule>

@@ -1,0 +1,123 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    match /deposits/{depositId} {
+      allow get: if isValidId(depositId);
+      allow list: if true;
+      allow create: if isValidId(depositId) 
+                    && request.resource.data.keys().hasAll(['id', 'username', 'amount', 'paymentMethod', 'senderNumber', 'status', 'date'])
+                    && request.resource.data.amount is number
+                    && request.resource.data.amount > 0
+                    && request.resource.data.username is string
+                    && request.resource.data.username.size() >= 2
+                    && request.resource.data.username.size() <= 50;
+      allow update: if isValidId(depositId);
+      allow delete: if isValidId(depositId);
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId);
+      allow list: if true;
+      allow create: if isValidId(withdrawalId) 
+                    && request.resource.data.keys().hasAll(['id', 'username', 'amount', 'paymentMethod', 'receivingNumber', 'status', 'date'])
+                    && request.resource.data.amount is number
+                    && request.resource.data.amount > 0
+                    && request.resource.data.username is string
+                    && request.resource.data.username.size() >= 2
+                    && request.resource.data.username.size() <= 50;
+      allow update: if isValidId(withdrawalId);
+      allow delete: if isValidId(withdrawalId);
+    }
+
+    match /registrations/{registrationId} {
+      allow get: if isValidId(registrationId);
+      allow list: if true;
+      allow create: if isValidId(registrationId)
+                    && request.resource.data.keys().hasAll(['id', 'username', 'mobile', 'status', 'date'])
+                    && request.resource.data.username is string
+                    && request.resource.data.username.size() >= 2
+                    && request.resource.data.username.size() <= 50;
+      allow update: if isValidId(registrationId);
+      allow delete: if isValidId(registrationId);
+    }
+
+    match /verified_users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+      allow create: if isValidId(userId)
+                    && request.resource.data.keys().hasAll(['id', 'username', 'usernameLower', 'createdAt'])
+                    && request.resource.data.username is string
+                    && request.resource.data.username.size() >= 2
+                    && request.resource.data.username.size() <= 50
+                    && request.resource.data.usernameLower is string
+                    && request.resource.data.usernameLower.size() >= 2
+                    && request.resource.data.usernameLower.size() <= 50;
+      allow update: if isValidId(userId);
+      allow delete: if isValidId(userId);
+    }
+
+    match /referral_codes/{codeId} {
+      allow get: if isValidId(codeId);
+      allow list: if true;
+      allow create: if isValidId(codeId)
+                    && request.resource.data.keys().hasAll(['id', 'code', 'codeLower', 'isActive', 'createdAt'])
+                    && request.resource.data.code is string
+                    && request.resource.data.code.size() >= 2
+                    && request.resource.data.code.size() <= 50
+                    && request.resource.data.codeLower is string
+                    && request.resource.data.codeLower.size() >= 2
+                    && request.resource.data.codeLower.size() <= 50
+                    && request.resource.data.isActive is bool;
+      allow update: if isValidId(codeId);
+      allow delete: if isValidId(codeId);
+    }
+
+    function isValidDomainKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 128 && key.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function isValidDomainDatabase(data) {
+      return data.keys().hasAll(['domain', 'mode', 'updatedAt'])
+        && data.keys().hasOnly(['domain', 'mode', 'label', 'config', 'updatedAt'])
+        && data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 150
+        && data.mode in ['default', 'custom']
+        && data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64
+        && (!('label' in data) || (data.label is string && data.label.size() <= 100))
+        && (
+          data.mode == 'default' ||
+          (
+            'config' in data
+            && data.config is map
+            && data.config.keys().hasAll(['apiKey', 'authDomain', 'projectId', 'appId'])
+            && data.config.keys().hasOnly(['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId', 'firestoreDatabaseId'])
+            && data.config.apiKey is string && data.config.apiKey.size() >= 10 && data.config.apiKey.size() <= 200
+            && data.config.authDomain is string && data.config.authDomain.size() >= 4 && data.config.authDomain.size() <= 200
+            && data.config.projectId is string && data.config.projectId.size() >= 3 && data.config.projectId.size() <= 120
+            && data.config.appId is string && data.config.appId.size() >= 8 && data.config.appId.size() <= 200
+            && (!('storageBucket' in data.config) || (data.config.storageBucket is string && data.config.storageBucket.size() <= 200))
+            && (!('messagingSenderId' in data.config) || (data.config.messagingSenderId is string && data.config.messagingSenderId.size() <= 80))
+            && (!('measurementId' in data.config) || (data.config.measurementId is string && data.config.measurementId.size() <= 80))
+            && (!('firestoreDatabaseId' in data.config) || (data.config.firestoreDatabaseId is string && data.config.firestoreDatabaseId.size() <= 150))
+          )
+        );
+    }
+
+    match /settings/{document=**} {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    match /domain_databases/{domainKey} {
+      allow get: if isValidDomainKey(domainKey);
+      allow list: if false;
+      allow create: if isValidDomainKey(domainKey) && isValidDomainDatabase(request.resource.data);
+      allow update: if isValidDomainKey(domainKey) && isValidDomainDatabase(request.resource.data);
+      allow delete: if isValidDomainKey(domainKey);
+    }
+  }
+}

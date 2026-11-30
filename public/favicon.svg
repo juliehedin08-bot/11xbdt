@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="none">
+  <defs>
+    <linearGradient id="favGold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF99E"/>
+      <stop offset="45%" stop-color="#FFD026"/>
+      <stop offset="100%" stop-color="#B86B00"/>
+    </linearGradient>
+    <linearGradient id="favRed" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF2E2E"/>
+      <stop offset="100%" stop-color="#9E0000"/>
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" rx="26" fill="#8A6B15"/>
+  <rect x="4" y="4" width="112" height="112" rx="22" fill="#13161f" stroke="url(#favGold)" stroke-width="4"/>
+  <g transform="skewX(-10) translate(6, 0)">
+    <text x="16" y="78" font-family="Arial Black, Impact, sans-serif" font-size="48" font-weight="900" fill="url(#favGold)">11</text>
+    <text x="68" y="80" font-family="Arial Black, Impact, sans-serif" font-size="54" font-weight="900" fill="url(#favRed)" stroke="url(#favGold)" stroke-width="2">X</text>
+  </g>
+</svg>

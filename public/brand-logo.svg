@@ -1,0 +1,78 @@
+<svg viewBox="0 0 560 140" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="world999 - Global Digital Assets &amp; Exchange">
+  <defs>
+    <!-- Metallic Gold Gradient for Emblem Icon & 999 -->
+    <linearGradient id="goldMetallic" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FFF7DA" />
+      <stop offset="18%" stop-color="#F7D376" />
+      <stop offset="42%" stop-color="#E2A944" />
+      <stop offset="68%" stop-color="#BE7C26" />
+      <stop offset="88%" stop-color="#E5BD66" />
+      <stop offset="100%" stop-color="#8C5212" />
+    </linearGradient>
+
+    <!-- Gold Outline Ring Gradient -->
+    <linearGradient id="goldRing" x1="0%" y1="0%" x2="100%" y2="90%">
+      <stop offset="0%" stop-color="#FFF5D2" />
+      <stop offset="30%" stop-color="#E7BC5E" />
+      <stop offset="65%" stop-color="#9C641E" />
+      <stop offset="100%" stop-color="#EDC574" />
+    </linearGradient>
+
+    <!-- 3D Chrome Silver Gradient for 'world' -->
+    <linearGradient id="chromeSilver" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="18%" stop-color="#F8FAFC" />
+      <stop offset="45%" stop-color="#E2E8F0" />
+      <stop offset="70%" stop-color="#CBD5E1" />
+      <stop offset="88%" stop-color="#94A3B8" />
+      <stop offset="100%" stop-color="#64748B" />
+    </linearGradient>
+
+    <!-- Chrome Edge Stroke -->
+    <linearGradient id="chromeStroke" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#D1DCE8" stop-opacity="0.6" />
+      <stop offset="100%" stop-color="#475569" stop-opacity="0.8" />
+    </linearGradient>
+
+    <!-- Gold Edge Stroke -->
+    <linearGradient id="goldStroke" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFDF0" stop-opacity="0.95" />
+      <stop offset="50%" stop-color="#EAB344" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#683C0A" stop-opacity="0.9" />
+    </linearGradient>
+
+    <!-- Depth / Drop Shadow -->
+    <filter id="logoDepth" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.45" />
+    </filter>
+  </defs>
+
+  <!-- --- LEFT CIRCULAR EMBLEM (W9) --- -->
+  <g filter="url(#logoDepth)">
+    <!-- Outer Gold Ring -->
+    <circle cx="66" cy="66" r="49" stroke="url(#goldRing)" stroke-width="4" fill="none" />
+
+    <!-- Stylized W9 Monogram -->
+    <!-- 1. Left slanted stroke of W -->
+    <path d="M 38,44 L 47,44 L 59,85 L 50,85 Z" fill="url(#goldMetallic)" />
+
+    <!-- 2. Central V of W -->
+    <path d="M 52,44 L 61,44 L 71,76 L 80,44 L 89,44 L 76,89 L 66,89 Z" fill="url(#goldMetallic)" />
+
+    <!-- 3. Right numeral 9 connecting with W -->
+    <path d="M 87,44 C 98,44 105,50 105,60 C 105,68 100,75 92,77 L 96,88 L 87,88 L 83,78 C 80,78 78,77 76,75 L 81,69 C 83,71 85,72 88,72 C 93,72 96,68 96,60 C 96,53 93,49 88,49 C 83,49 80,52 80,56 L 71,54 C 72,47 79,44 87,44 Z" fill="url(#goldMetallic)" />
+  </g>
+
+  <!-- --- WORDMARK: world999 --- -->
+  <g filter="url(#logoDepth)">
+    <!-- 'world' in 3D Chrome Silver -->
+    <text x="132" y="82" font-family="'Montserrat', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="69" font-weight="800" letter-spacing="-1.5" fill="url(#chromeSilver)" stroke="url(#chromeStroke)" stroke-width="0.8" paint-order="stroke fill">world</text>
+
+    <!-- '999' in 3D Metallic Gold -->
+    <text x="320" y="82" font-family="'Montserrat', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="69" font-weight="900" letter-spacing="-0.5" fill="url(#goldMetallic)" stroke="url(#goldStroke)" stroke-width="0.8" paint-order="stroke fill">999</text>
+  </g>
+
+  <!-- --- SUBTITLE: Global Digital Assets & Exchange --- -->
+  <text x="140" y="110" font-family="'Montserrat', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16.5" font-weight="600" letter-spacing="3.5" fill="#B4D3F0" opacity="0.95" filter="drop-shadow(0 1px 1px rgba(0,0,0,0.5))">Global Digital Assets &amp; Exchange</text>
+</svg>

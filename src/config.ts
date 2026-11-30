@@ -1,0 +1,16 @@
+export const CONFIG = {
+  BRAND_NAME: "11xbdt.com",
+  TAGLINE: "Simple. Fast. Connected.",
+  MAIN_SITE_URL: "https://11xbdt.live/",
+  OFFICIAL_LOGIN_URL: "https://11xbdt.live/login",
+  OFFICIAL_REGISTER_URL: "https://11xbdt.live/login",
+  LIVE_CRICKET_URL: "https://11xbdt.live/login",
+  SPORTS_MATCH_URL: "https://11xbdt.live/login",
+  DEFAULT_PAYMENT_METHOD: "bKash",
+  DEFAULT_PAYMENT_NUMBER: "01700000000",
+  DEFAULT_ACCOUNT_TYPE: "Personal",
+  DEFAULT_MINIMUM_DEPOSIT: 300,
+  DEFAULT_MAXIMUM_DEPOSIT: 25000,
+  CONTACT_NUMBER: "+8801700000000",
+  CONTACT_WHATSAPP: "https://wa.me/8801700000000",
+};

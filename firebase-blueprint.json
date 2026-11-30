@@ -1,0 +1,157 @@
+{
+  "entities": {
+    "DepositRequest": {
+      "title": "DepositRequest",
+      "description": "Deposit transaction request submitted by players",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique Request ID, e.g. DEP-12345" },
+        "username": { "type": "string", "description": "Gaming username" },
+        "gamingId": { "type": "string", "description": "Optional gaming ID" },
+        "amount": { "type": "number", "description": "Deposit amount in BDT" },
+        "paymentMethod": { "type": "string", "description": "Payment method (bKash, Nagad, Rocket, Bank Deposit)" },
+        "senderNumber": { "type": "string", "description": "Sender mobile or bank account number" },
+        "transactionId": { "type": "string", "description": "Optional payment transaction ID / TrxID" },
+        "status": { "type": "string", "enum": ["Pending", "Processing", "Verified", "Completed", "Rejected"] },
+        "date": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "username", "amount", "paymentMethod", "senderNumber", "status", "date"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Withdrawal transaction request submitted by players",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique Request ID, e.g. WD-12345" },
+        "username": { "type": "string", "description": "Gaming username" },
+        "gamingId": { "type": "string", "description": "Optional gaming ID" },
+        "amount": { "type": "number", "description": "Withdrawal amount in BDT" },
+        "paymentMethod": { "type": "string", "description": "Payment method (bKash, Nagad, Rocket, Bank Deposit)" },
+        "receivingNumber": { "type": "string", "description": "Receiving mobile or bank account number" },
+        "status": { "type": "string", "enum": ["Pending", "Processing", "Verified", "Completed", "Rejected"] },
+        "date": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "username", "amount", "paymentMethod", "receivingNumber", "status", "date"]
+    },
+    "UserRegistration": {
+      "title": "UserRegistration",
+      "description": "Player account registration request submitted from website",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique Registration ID, e.g. REG-12345" },
+        "username": { "type": "string", "description": "Requested gaming username" },
+        "password": { "type": "string", "description": "Requested account password" },
+        "mobile": { "type": "string", "description": "Player phone number" },
+        "referralCode": { "type": "string", "description": "Optional referral or agent code" },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "date": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "username", "mobile", "status", "date"]
+    },
+    "PaymentSettings": {
+      "title": "PaymentSettings",
+      "description": "Global payment settings and WhatsApp contact numbers",
+      "type": "object",
+      "properties": {
+        "paymentMethod": { "type": "string" },
+        "paymentNumber": { "type": "string" },
+        "accountType": { "type": "string" },
+        "minimumDeposit": { "type": "number" },
+        "maximumDeposit": { "type": "number" },
+        "bkashNumber": { "type": "string" },
+        "bkashType": { "type": "string" },
+        "nagadNumber": { "type": "string" },
+        "nagadType": { "type": "string" },
+        "rocketNumber": { "type": "string" },
+        "rocketType": { "type": "string" },
+        "upayNumber": { "type": "string" },
+        "upayType": { "type": "string" },
+        "bankNumber": { "type": "string" },
+        "bankType": { "type": "string" },
+        "bankName": { "type": "string" },
+        "bankBranch": { "type": "string" },
+        "bankAccountName": { "type": "string" },
+        "whatsappNumber": { "type": "string" },
+        "instructions": { "type": "string" },
+        "googleSheetId": { "type": "string" },
+        "googleSheetTitle": { "type": "string" },
+        "googleSheetUrl": { "type": "string" },
+        "googleSheetAutoSync": { "type": "boolean" },
+        "googleSheetLastSyncedAt": { "type": "string" },
+        "googleAppsScriptUrl": { "type": "string" },
+        "googleAppsScriptEnabled": { "type": "boolean" }
+      },
+      "required": ["paymentMethod", "paymentNumber", "accountType", "minimumDeposit", "maximumDeposit"]
+    },
+    "VerifiedUser": {
+      "title": "VerifiedUser",
+      "description": "Server-verified usernames authorized to access deposit forms",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique document ID, e.g. USR-123456" },
+        "username": { "type": "string", "description": "Exact gaming username", "minLength": 2, "maxLength": 50 },
+        "usernameLower": { "type": "string", "description": "Lowercase normalized username for lookup", "minLength": 2, "maxLength": 50 },
+        "note": { "type": "string", "description": "Optional admin note", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "username", "usernameLower", "createdAt"]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "Admin-approved referral codes required for user registration",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique document ID, e.g. REF-123456" },
+        "code": { "type": "string", "description": "Referral code string", "minLength": 2, "maxLength": 50 },
+        "codeLower": { "type": "string", "description": "Lowercase normalized referral code", "minLength": 2, "maxLength": 50 },
+        "label": { "type": "string", "description": "Optional agent name or note", "maxLength": 120 },
+        "isActive": { "type": "boolean", "description": "Whether the referral code is currently active" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "codeLower", "isActive", "createdAt"]
+    },
+    "DomainDatabaseConfig": {
+      "title": "DomainDatabaseConfig",
+      "description": "Per-domain Firebase database routing configuration managed from Admin Panel",
+      "type": "object",
+      "properties": {
+        "domain": { "type": "string", "description": "Hostname of the deployment", "minLength": 1, "maxLength": 150 },
+        "mode": { "type": "string", "enum": ["default", "custom"], "description": "Active database mode for this domain" },
+        "label": { "type": "string", "description": "Optional friendly label for this database", "maxLength": 100 },
+        "config": { "type": "object", "description": "Firebase web SDK configuration for custom database mode" },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["domain", "mode", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/deposits/{depositId}": {
+      "schema": { "$ref": "#/entities/DepositRequest" },
+      "description": "Collection of deposit requests"
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "Collection of withdrawal requests"
+    },
+    "/registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/UserRegistration" },
+      "description": "Collection of user registration requests"
+    },
+    "/verified_users/{userId}": {
+      "schema": { "$ref": "#/entities/VerifiedUser" },
+      "description": "Collection of server-saved usernames permitted to deposit"
+    },
+    "/settings/referral_codes": {
+      "schema": { "$ref": "#/entities/ReferralCode" },
+      "description": "Document storing admin-approved referral codes list for registration"
+    },
+    "/settings/payment": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Global payment and contact configurations"
+    },
+    "/domain_databases/{domainKey}": {
+      "schema": { "$ref": "#/entities/DomainDatabaseConfig" },
+      "description": "Per-domain Firebase database mapping for 1-click admin panel switching"
+    }
+  }
+}

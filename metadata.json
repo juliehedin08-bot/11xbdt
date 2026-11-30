@@ -1,0 +1,8 @@
+{
+  "name": "World999",
+  "description": "World999 - Global Digital Assets & Exchange Service Portal",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

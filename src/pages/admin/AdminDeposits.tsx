@@ -1,0 +1,536 @@
+import React, { useState } from 'react';
+import toast from 'react-hot-toast';
+import {
+  ArrowDownLeft,
+  Search,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  MessageCircle,
+  Copy,
+  Check,
+  Trash2,
+} from 'lucide-react';
+import { useAppContext } from '../../context/AppContext';
+import { DepositRequest } from '../../types';
+import { createWhatsAppUrl } from '../../utils/whatsapp';
+import { GoogleSheetsSyncWidget } from '../../components/google/GoogleSheetsSyncWidget';
+import { DeleteConfirmModal } from '../../components/admin/DeleteConfirmModal';
+
+export default function AdminDeposits() {
+  const {
+    deposits,
+    withdrawals,
+    registrations,
+    verifiedUsers,
+    updateDepositStatus,
+    deleteDeposit,
+    deleteAllUserHistoryByUsername,
+  } = useAppContext();
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Pending' | 'Verified' | 'Rejected'>('All');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; username: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const copyText = (text: string, key: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    toast.success('কপি হয়েছে!');
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleAction = async (id: string, status: DepositRequest['status']) => {
+    await updateDepositStatus(id, status);
+    toast.success(
+      `ডিপোজিট রিকোয়েস্ট: ${
+        status === 'Verified' ? 'অনুমোদিত' : status === 'Rejected' ? 'বাতিল' : 'অপেক্ষমান'
+      }`
+    );
+  };
+
+  const filteredDeposits = deposits.filter((req) => {
+    const trx = (req.transactionId || '').toLowerCase();
+    const matchesSearch =
+      req.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      req.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      trx.includes(searchTerm.toLowerCase()) ||
+      req.senderNumber.includes(searchTerm) ||
+      (req.gamingId && req.gamingId.toLowerCase().includes(searchTerm.toLowerCase()));
+
+    const matchesStatus = statusFilter === 'All' || req.status === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  const getUserCounts = (username: string) => {
+    const lower = username.trim().toLowerCase();
+    return {
+      registrations: registrations.filter((r) => r.username.trim().toLowerCase() === lower).length,
+      deposits: deposits.filter((d) => d.username.trim().toLowerCase() === lower).length,
+      withdrawals: withdrawals.filter((w) => w.username.trim().toLowerCase() === lower).length,
+      verified: verifiedUsers.filter(
+        (v) => (v.usernameLower || v.username.trim().toLowerCase()) === lower
+      ).length,
+    };
+  };
+
+  const handleDeleteSingle = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      await deleteDeposit(deleteTarget.id);
+      toast.success(`"${deleteTarget.username}" (${deleteTarget.id}) ডিলিট করা হয়েছে`);
+      setDeleteTarget(null);
+    } catch {
+      toast.error('ডিলিট করতে সমস্যা হয়েছে');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDeleteAllForUser = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      const res = await deleteAllUserHistoryByUsername(deleteTarget.username);
+      const total = res.registrations + res.deposits + res.withdrawals + res.verified;
+      toast.success(`"${deleteTarget.username}"-এর সব তথ্য (${total}টি রেকর্ড) ডিলিট হয়েছে!`);
+      setDeleteTarget(null);
+    } catch {
+      toast.error('সব তথ্য ডিলিট করতে সমস্যা হয়েছে');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const pendingCount = deposits.filter((d) => d.status === 'Pending').length;
+  const verifiedCount = deposits.filter((d) => d.status === 'Verified').length;
+  const rejectedCount = deposits.filter((d) => d.status === 'Rejected').length;
+  const totalAmount = deposits.reduce((sum, d) => sum + (d.status === 'Verified' ? d.amount : 0), 0);
+
+  return (
+    <div className="space-y-4">
+      {/* Header & Summary Chips */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#14161f] border border-white/10 rounded-xl px-4 py-3.5 shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+            <ArrowDownLeft size={18} />
+          </div>
+          <div>
+            <h2 className="text-sm sm:text-base font-black text-white">
+              ডিপোজিট তালিকা ({deposits.length})
+            </h2>
+            <p className="text-xs text-gray-400">
+              গ্রাহকদের ডিপোজিট, পেমেন্ট মেথড, প্রেরকের নম্বর ও TrxID যাচাই
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+          <span className="px-3 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
+            মোট জমা: ৳{totalAmount.toLocaleString()}
+          </span>
+          <span className="px-3 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-300">
+            অপেক্ষমান: {pendingCount}
+          </span>
+        </div>
+      </div>
+
+      {/* Google Sheets Live History Sync Bar */}
+      <GoogleSheetsSyncWidget variant="compact" />
+
+      {/* Search & Filter Bar */}
+      <div className="flex flex-col sm:flex-row gap-2.5">
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
+          <input
+            type="text"
+            placeholder="ইউজারনেম, আইডি, TrxID বা প্রেরকের নম্বর দিয়ে খুঁজুন..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-white/10 bg-[#14161f] text-xs sm:text-sm text-white placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-[#FFCC00]"
+          />
+        </div>
+
+        <div className="flex gap-1 bg-[#14161f] p-1 rounded-xl border border-white/10 overflow-x-auto">
+          {[
+            { id: 'All', label: 'সকল', count: deposits.length },
+            { id: 'Pending', label: 'অপেক্ষমান', count: pendingCount },
+            { id: 'Verified', label: 'অনুমোদিত', count: verifiedCount },
+            { id: 'Rejected', label: 'বাতিল', count: rejectedCount },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setStatusFilter(tab.id as any)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
+                statusFilter === tab.id
+                  ? 'bg-[#FFCC00] text-black shadow-sm'
+                  : 'text-gray-300 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span className="opacity-80">({tab.count})</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Clear Desktop Table View */}
+      <div className="hidden lg:block bg-[#14161f] border border-white/10 rounded-xl overflow-hidden shadow-md">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
+            <thead className="bg-[#0f1118] border-b border-white/10 text-xs text-gray-300 font-bold">
+              <tr>
+                <th className="py-3.5 px-3.5">ডিপোজিট আইডি</th>
+                <th className="py-3.5 px-3.5">ইউজারনেম</th>
+                <th className="py-3.5 px-3.5">ডিপোজিট পরিমাণ</th>
+                <th className="py-3.5 px-3.5">মেথড ও প্রেরকের নম্বর</th>
+                <th className="py-3.5 px-3.5">ট্রানজেকশন আইডি (TrxID)</th>
+                <th className="py-3.5 px-3.5">তারিখ ও সময়</th>
+                <th className="py-3.5 px-3.5">স্ট্যাটাস</th>
+                <th className="py-3.5 px-3.5 text-right">অ্যাকশন</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/10">
+              {filteredDeposits.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="text-center py-10 text-gray-400 text-sm">
+                    কোনো ডিপোজিট অনুরোধ পাওয়া যায়নি
+                  </td>
+                </tr>
+              ) : (
+                filteredDeposits.map((req) => (
+                  <tr key={req.id} className="hover:bg-white/[0.03] transition-colors">
+                    <td className="py-3.5 px-3.5 font-mono font-bold text-[#FFCC00] whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span>{req.id}</span>
+                        <button
+                          type="button"
+                          onClick={() => copyText(req.id, `id-${req.id}`)}
+                          className="p-1 rounded hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
+                          title="আইডি কপি"
+                        >
+                          {copiedKey === `id-${req.id}` ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-3.5 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <div>
+                          <div className="text-sm font-bold text-white">{req.username}</div>
+                          {req.gamingId && (
+                            <div className="text-[11px] text-gray-400">গেম আইডি: {req.gamingId}</div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget({ id: req.id, username: req.username })}
+                          className="p-1 rounded-md bg-red-500/15 hover:bg-red-500/30 text-red-400 border border-red-500/30 transition-colors cursor-pointer"
+                          title={`${req.username}-এর তথ্য ডিলিট করুন`}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-3.5 font-black text-emerald-400 text-sm sm:text-base whitespace-nowrap">
+                      ৳{req.amount.toLocaleString()}
+                    </td>
+                    <td className="py-3.5 px-3.5 text-gray-200 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5 font-mono text-xs">
+                        <span className="px-2 py-0.5 rounded bg-white/10 text-xs font-sans font-bold text-white border border-white/10">
+                          {req.paymentMethod}
+                        </span>
+                        <span className="font-semibold">{req.senderNumber}</span>
+                        <button
+                          type="button"
+                          onClick={() => copyText(req.senderNumber, `sn-${req.id}`)}
+                          className="p-1 rounded hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
+                          title="নম্বর কপি"
+                        >
+                          {copiedKey === `sn-${req.id}` ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cleanNum = req.senderNumber.replace(/[^0-9]/g, '');
+                            const msg = `হ্যালো ${req.username}, আপনার ৳${req.amount} টাকার ডিপোজিট (আইডি: ${req.id}) সংক্রান্ত মেসেজ।`;
+                            const url = createWhatsAppUrl(cleanNum, msg);
+                            window.open(url, '_blank', 'noopener,noreferrer');
+                          }}
+                          className="p-1 rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 cursor-pointer"
+                          title="WhatsApp মেসেজ"
+                        >
+                          <MessageCircle size={13} />
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-3.5 font-mono text-xs whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-yellow-300 font-bold bg-yellow-500/10 px-2 py-0.5 rounded border border-yellow-500/20">
+                          {req.transactionId || 'নেই'}
+                        </span>
+                        {req.transactionId && (
+                          <button
+                            type="button"
+                            onClick={() => copyText(req.transactionId || '', `trx-${req.id}`)}
+                            className="p-1 rounded hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
+                            title="TrxID কপি"
+                          >
+                            {copiedKey === `trx-${req.id}` ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-3.5 text-xs text-gray-300 whitespace-nowrap">
+                      {new Date(req.date).toLocaleString('bn-BD', {
+                        day: 'numeric',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                    <td className="py-3.5 px-3.5 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
+                          req.status === 'Verified' || req.status === 'Completed'
+                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
+                            : req.status === 'Pending' || req.status === 'Processing'
+                            ? 'bg-amber-500/15 text-amber-400 border border-amber-500/25'
+                            : 'bg-red-500/15 text-red-400 border border-red-500/25'
+                        }`}
+                      >
+                        {req.status === 'Verified' || req.status === 'Completed' ? (
+                          <CheckCircle2 size={12} />
+                        ) : req.status === 'Pending' ? (
+                          <Clock size={12} />
+                        ) : (
+                          <XCircle size={12} />
+                        )}
+                        {req.status === 'Verified' || req.status === 'Completed'
+                          ? 'অনুমোদিত'
+                          : req.status === 'Pending'
+                          ? 'অপেক্ষমান'
+                          : 'বাতিল'}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-3.5 text-right whitespace-nowrap">
+                      <div className="flex items-center justify-end gap-1.5">
+                        {req.status !== 'Verified' && req.status !== 'Completed' && (
+                          <button
+                            type="button"
+                            onClick={() => handleAction(req.id, 'Verified')}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/35 cursor-pointer"
+                          >
+                            অনুমোদন
+                          </button>
+                        )}
+                        {req.status !== 'Rejected' && (
+                          <button
+                            type="button"
+                            onClick={() => handleAction(req.id, 'Rejected')}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-red-500/15 text-red-300 hover:bg-red-500/25 border border-red-500/30 cursor-pointer"
+                          >
+                            বাতিল
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Clear, Labeled Mobile Cards */}
+      <div className="lg:hidden space-y-3">
+        {filteredDeposits.length === 0 ? (
+          <div className="bg-[#14161f] border border-white/10 rounded-xl text-center py-10 text-gray-400 text-sm">
+            কোনো ডিপোজিট অনুরোধ পাওয়া যায়নি
+          </div>
+        ) : (
+          filteredDeposits.map((req) => (
+            <div
+              key={req.id}
+              className="bg-[#14161f] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3 shadow-sm"
+            >
+              {/* Top Bar: ID, Type & Status */}
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xs font-mono font-bold text-[#FFCC00] bg-yellow-500/10 border border-yellow-500/20 px-2 py-0.5 rounded-md shrink-0">
+                    {req.id}
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-md shrink-0">
+                    ডিপোজিট
+                  </span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
+                    req.status === 'Verified' || req.status === 'Completed'
+                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
+                      : req.status === 'Pending'
+                      ? 'bg-amber-500/15 text-amber-400 border border-amber-500/25'
+                      : 'bg-red-500/15 text-red-400 border border-red-500/25'
+                  }`}
+                >
+                  {req.status === 'Verified' || req.status === 'Completed' ? (
+                    <CheckCircle2 size={12} />
+                  ) : req.status === 'Pending' ? (
+                    <Clock size={12} />
+                  ) : (
+                    <XCircle size={12} />
+                  )}
+                  {req.status === 'Verified' || req.status === 'Completed'
+                    ? 'অনুমোদিত'
+                    : req.status === 'Pending'
+                    ? 'অপেক্ষমান'
+                    : 'বাতিল'}
+                </span>
+              </div>
+
+              {/* Username + Inline Delete & Prominent Amount */}
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-[11px] text-gray-400">ইউজারনেম</div>
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <span className="font-black text-base text-white">{req.username}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget({ id: req.id, username: req.username })}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 text-[11px] font-bold cursor-pointer"
+                      title="ডিলিট করুন"
+                    >
+                      <Trash2 size={12} />
+                      ডিলিট
+                    </button>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-[11px] text-gray-400">ডিপোজিট পরিমাণ</div>
+                  <div className="text-lg font-black text-emerald-400">
+                    ৳{req.amount.toLocaleString()}
+                  </div>
+                </div>
+              </div>
+
+              {/* Clearly Labeled Details Box */}
+              <div className="bg-[#0f1118] border border-white/10 rounded-xl p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-gray-400">পেমেন্ট মেথড:</span>
+                  <span className="px-2 py-0.5 rounded bg-white/10 text-white font-bold border border-white/10">
+                    {req.paymentMethod}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-gray-400">প্রেরকের নম্বর:</span>
+                  <div className="flex items-center gap-1.5 font-mono font-bold text-white">
+                    <span>{req.senderNumber}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(req.senderNumber, `m-sn-${req.id}`)}
+                      className="p-1 rounded bg-white/5 text-gray-300 hover:text-white"
+                      title="নম্বর কপি করুন"
+                    >
+                      {copiedKey === `m-sn-${req.id}` ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-gray-400">ট্রানজেকশন আইডি (TrxID):</span>
+                  <div className="flex items-center gap-1.5 font-mono font-bold">
+                    <span className="text-yellow-300">{req.transactionId || 'নেই'}</span>
+                    {req.transactionId && (
+                      <button
+                        type="button"
+                        onClick={() => copyText(req.transactionId || '', `m-trx-${req.id}`)}
+                        className="p-1 rounded bg-white/5 text-gray-300 hover:text-white"
+                        title="TrxID কপি করুন"
+                      >
+                        {copiedKey === `m-trx-${req.id}` ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {req.gamingId && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gray-400">গেম আইডি:</span>
+                    <span className="text-white font-semibold">{req.gamingId}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/5">
+                  <span className="text-gray-400">আবেদনের সময়:</span>
+                  <span className="text-gray-300">
+                    {new Date(req.date).toLocaleString('bn-BD', {
+                      day: 'numeric',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanNum = req.senderNumber.replace(/[^0-9]/g, '');
+                    const msg = `হ্যালো ${req.username}, আপনার ডিপোজিট অনুরোধ ৳${req.amount} (আইডি: ${req.id}) সংক্রান্ত তথ্য...`;
+                    const url = createWhatsAppUrl(cleanNum, msg);
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 text-xs font-bold cursor-pointer"
+                >
+                  <MessageCircle size={14} />
+                  WhatsApp
+                </button>
+                {req.status !== 'Verified' && req.status !== 'Completed' && (
+                  <button
+                    type="button"
+                    onClick={() => handleAction(req.id, 'Verified')}
+                    className="flex-1 py-2 px-3 rounded-lg text-xs font-black bg-[#FFCC00] hover:bg-[#eab308] text-black cursor-pointer"
+                  >
+                    অনুমোদন দিন
+                  </button>
+                )}
+                {req.status !== 'Rejected' && (
+                  <button
+                    type="button"
+                    onClick={() => handleAction(req.id, 'Rejected')}
+                    className="flex-1 py-2 px-3 rounded-lg text-xs font-bold bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 cursor-pointer"
+                  >
+                    বাতিল করুন
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <DeleteConfirmModal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !isDeleting && setDeleteTarget(null)}
+        recordId={deleteTarget?.id || ''}
+        recordTypeLabel="ডিপোজিট"
+        username={deleteTarget?.username || ''}
+        userCounts={
+          deleteTarget
+            ? getUserCounts(deleteTarget.username)
+            : { registrations: 0, deposits: 0, withdrawals: 0, verified: 0 }
+        }
+        isDeleting={isDeleting}
+        onDeleteSingle={handleDeleteSingle}
+        onDeleteAllForUser={handleDeleteAllForUser}
+      />
+    </div>
+  );
+}
