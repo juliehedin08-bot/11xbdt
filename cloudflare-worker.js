@@ -432,85 +432,21 @@ const OVERLAY_SNIPPET = `
     });
   }
 
-  function hideAllOverlays() {
-    signupBtn.style.display = 'none';
-    newsBar.style.display = 'none';
-    depositBtn.style.display = 'none';
-    withdrawBtn.style.display = 'none';
-    supportBtn.style.display = 'none';
-  }
-
-  function getUpstreamGameRedirectUrl(target) {
-    if (!target || typeof target.closest !== 'function') return null;
-    if (isOwnOverlayNode(target)) return null;
-    var gameEl = target.closest(
-      '[class*="GameGrid-module"][class*="__tile"], [class*="SportsCards-module"][class*="__card"], [class*="SportsCards-module"][class*="__row"], a[class*="SabasButton-module"], [class*="BottomNav-module"][class*="__promoCell"]'
-    );
-    if (gameEl) {
-      var linkEl = gameEl.tagName === 'A' ? gameEl : gameEl.closest('a[href]');
-      if (linkEl) {
-        var hrefAttr = linkEl.getAttribute('href') || '';
-        if (hrefAttr && hrefAttr !== '#') {
-          try {
-            var u = new URL(hrefAttr, 'https://11xbdt.live');
-            return 'https://11xbdt.live' + u.pathname + u.search + u.hash;
-          } catch (_) {}
-        }
-      }
-      return 'https://11xbdt.live/';
-    }
-    var anchor = target.closest('a[href]');
-    if (anchor) {
-      var rawHref = anchor.getAttribute('href') || '';
-      if (
-        rawHref &&
-        rawHref !== '#' &&
-        (rawHref.indexOf('/user/sports') === 0 ||
-          rawHref.indexOf('/user/casino') === 0 ||
-          rawHref.indexOf('/user/virtual-sports') === 0 ||
-          rawHref.indexOf('/user/live-casino') === 0 ||
-          rawHref.indexOf('/user/game') === 0 ||
-          rawHref.indexOf('/sports') === 0 ||
-          rawHref.indexOf('/casino') === 0 ||
-          rawHref.indexOf('/in-play') === 0 ||
-          rawHref.indexOf('/live-matches') === 0)
-      ) {
-        try {
-          var parsed = new URL(rawHref, 'https://11xbdt.live');
-          return 'https://11xbdt.live' + parsed.pathname + parsed.search + parsed.hash;
-        } catch (_) {
-          return 'https://11xbdt.live' + rawHref;
-        }
-      }
-    }
-    return null;
-  }
-
-  function isOwnOverlayNode(node) {
-    if (!node || node.nodeType !== 1) return false;
-    return (
-      node === signupBtn || signupBtn.contains(node) ||
-      node === newsBar || newsBar.contains(node) ||
-      node === depositBtn || depositBtn.contains(node) ||
-      node === withdrawBtn || withdrawBtn.contains(node) ||
-      node === supportBtn || supportBtn.contains(node)
-    );
-  }
-
   function boot() {
     loadLiveNewsFromFirestore();
     syncPositions();
     setTimeout(syncPositions, 150);
     setTimeout(syncPositions, 500);
-    document.addEventListener('click', function (e) {
-      var targetUrl = getUpstreamGameRedirectUrl(e.target);
-      if (!targetUrl) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-      hideAllOverlays();
-      (window.top || window).location.href = targetUrl;
-    }, true);
+    function isOwnOverlayNode(node) {
+      if (!node || node.nodeType !== 1) return false;
+      return (
+        node === signupBtn || signupBtn.contains(node) ||
+        node === newsBar || newsBar.contains(node) ||
+        node === depositBtn || depositBtn.contains(node) ||
+        node === withdrawBtn || withdrawBtn.contains(node) ||
+        node === supportBtn || supportBtn.contains(node)
+      );
+    }
     new MutationObserver(function (mutations) {
       for (var i = 0; i < mutations.length; i++) {
         if (!isOwnOverlayNode(mutations[i].target)) {
@@ -526,10 +462,6 @@ const OVERLAY_SNIPPET = `
     window.addEventListener('resize', scheduleSync, { passive: true });
     window.addEventListener('popstate', syncPositions);
     window.addEventListener('hashchange', syncPositions);
-    window.addEventListener('pageshow', function () {
-      syncPositions();
-      setTimeout(syncPositions, 100);
-    });
     ['pushState', 'replaceState'].forEach(function (method) {
       var orig = history[method];
       if (typeof orig === 'function') {
