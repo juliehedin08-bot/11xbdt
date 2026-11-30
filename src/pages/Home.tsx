@@ -338,10 +338,78 @@ export default function Home() {
       });
     };
 
+    const getUpstreamGameRedirectUrl = (target: EventTarget | null): string | null => {
+      if (!target || typeof (target as Element).closest !== 'function') return null;
+      const el = target as Element;
+      const gameEl = el.closest(
+        '[class*="GameGrid-module"][class*="__tile"], [class*="SportsCards-module"][class*="__card"], [class*="SportsCards-module"][class*="__row"], a[class*="SabasButton-module"], [class*="BottomNav-module"][class*="__promoCell"]'
+      );
+      if (gameEl) {
+        const linkEl = gameEl.tagName === 'A' ? gameEl : gameEl.closest('a[href]');
+        if (linkEl) {
+          const hrefAttr = linkEl.getAttribute('href') || '';
+          if (hrefAttr && hrefAttr !== '#') {
+            try {
+              const u = new URL(hrefAttr, 'https://11xbdt.live');
+              return 'https://11xbdt.live' + u.pathname + u.search + u.hash;
+            } catch {
+              // Fall through to root URL
+            }
+          }
+        }
+        return 'https://11xbdt.live/';
+      }
+
+      const anchor = el.closest('a[href]');
+      if (anchor) {
+        const rawHref = anchor.getAttribute('href') || '';
+        if (
+          rawHref &&
+          rawHref !== '#' &&
+          (rawHref.startsWith('/user/sports') ||
+            rawHref.startsWith('/user/casino') ||
+            rawHref.startsWith('/user/virtual-sports') ||
+            rawHref.startsWith('/user/live-casino') ||
+            rawHref.startsWith('/user/game') ||
+            rawHref.startsWith('/sports') ||
+            rawHref.startsWith('/casino') ||
+            rawHref.startsWith('/in-play') ||
+            rawHref.startsWith('/live-matches'))
+        ) {
+          try {
+            const parsed = new URL(rawHref, 'https://11xbdt.live');
+            return 'https://11xbdt.live' + parsed.pathname + parsed.search + parsed.hash;
+          } catch {
+            return 'https://11xbdt.live' + rawHref;
+          }
+        }
+      }
+      return null;
+    };
+
+    const handleFrameGameClick = (e: MouseEvent) => {
+      const targetUrl = getUpstreamGameRedirectUrl(e.target);
+      if (!targetUrl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') {
+        e.stopImmediatePropagation();
+      }
+      hideAll();
+      window.location.href = targetUrl;
+    };
+
     const detachFrameListeners = () => {
       if (observer) {
         observer.disconnect();
         observer = null;
+      }
+      if (attachedDoc) {
+        try {
+          attachedDoc.removeEventListener('click', handleFrameGameClick, true);
+        } catch {
+          // Ignore detached cross-origin documents
+        }
       }
       if (attachedWin) {
         try {
@@ -364,6 +432,7 @@ export default function Home() {
       attachedDoc = doc;
 
       try {
+        doc.addEventListener('click', handleFrameGameClick, true);
         win.addEventListener('scroll', scheduleSync, { passive: true });
         win.addEventListener('resize', scheduleSync, { passive: true });
         win.addEventListener('popstate', syncPositions);
@@ -404,9 +473,15 @@ export default function Home() {
       window.setTimeout(syncPositions, 500);
     };
 
+    const handlePageShow = () => {
+      syncPositions();
+      window.setTimeout(syncPositions, 100);
+    };
+
     const iframeEl = iframeRef.current;
     iframeEl?.addEventListener('load', handleFrameLoad);
     window.addEventListener('resize', scheduleSync, { passive: true });
+    window.addEventListener('pageshow', handlePageShow);
 
     syncPositions();
     const intervalId = window.setInterval(syncPositions, 750);
@@ -416,6 +491,7 @@ export default function Home() {
       if (rafId) window.cancelAnimationFrame(rafId);
       iframeEl?.removeEventListener('load', handleFrameLoad);
       window.removeEventListener('resize', scheduleSync);
+      window.removeEventListener('pageshow', handlePageShow);
       detachFrameListeners();
     };
   }, [useSameOriginProxy]);

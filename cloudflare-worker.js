@@ -432,21 +432,85 @@ const OVERLAY_SNIPPET = `
     });
   }
 
+  function hideAllOverlays() {
+    signupBtn.style.display = 'none';
+    newsBar.style.display = 'none';
+    depositBtn.style.display = 'none';
+    withdrawBtn.style.display = 'none';
+    supportBtn.style.display = 'none';
+  }
+
+  function getUpstreamGameRedirectUrl(target) {
+    if (!target || typeof target.closest !== 'function') return null;
+    if (isOwnOverlayNode(target)) return null;
+    var gameEl = target.closest(
+      '[class*="GameGrid-module"][class*="__tile"], [class*="SportsCards-module"][class*="__card"], [class*="SportsCards-module"][class*="__row"], a[class*="SabasButton-module"], [class*="BottomNav-module"][class*="__promoCell"]'
+    );
+    if (gameEl) {
+      var linkEl = gameEl.tagName === 'A' ? gameEl : gameEl.closest('a[href]');
+      if (linkEl) {
+        var hrefAttr = linkEl.getAttribute('href') || '';
+        if (hrefAttr && hrefAttr !== '#') {
+          try {
+            var u = new URL(hrefAttr, 'https://11xbdt.live');
+            return 'https://11xbdt.live' + u.pathname + u.search + u.hash;
+          } catch (_) {}
+        }
+      }
+      return 'https://11xbdt.live/';
+    }
+    var anchor = target.closest('a[href]');
+    if (anchor) {
+      var rawHref = anchor.getAttribute('href') || '';
+      if (
+        rawHref &&
+        rawHref !== '#' &&
+        (rawHref.indexOf('/user/sports') === 0 ||
+          rawHref.indexOf('/user/casino') === 0 ||
+          rawHref.indexOf('/user/virtual-sports') === 0 ||
+          rawHref.indexOf('/user/live-casino') === 0 ||
+          rawHref.indexOf('/user/game') === 0 ||
+          rawHref.indexOf('/sports') === 0 ||
+          rawHref.indexOf('/casino') === 0 ||
+          rawHref.indexOf('/in-play') === 0 ||
+          rawHref.indexOf('/live-matches') === 0)
+      ) {
+        try {
+          var parsed = new URL(rawHref, 'https://11xbdt.live');
+          return 'https://11xbdt.live' + parsed.pathname + parsed.search + parsed.hash;
+        } catch (_) {
+          return 'https://11xbdt.live' + rawHref;
+        }
+      }
+    }
+    return null;
+  }
+
+  function isOwnOverlayNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    return (
+      node === signupBtn || signupBtn.contains(node) ||
+      node === newsBar || newsBar.contains(node) ||
+      node === depositBtn || depositBtn.contains(node) ||
+      node === withdrawBtn || withdrawBtn.contains(node) ||
+      node === supportBtn || supportBtn.contains(node)
+    );
+  }
+
   function boot() {
     loadLiveNewsFromFirestore();
     syncPositions();
     setTimeout(syncPositions, 150);
     setTimeout(syncPositions, 500);
-    function isOwnOverlayNode(node) {
-      if (!node || node.nodeType !== 1) return false;
-      return (
-        node === signupBtn || signupBtn.contains(node) ||
-        node === newsBar || newsBar.contains(node) ||
-        node === depositBtn || depositBtn.contains(node) ||
-        node === withdrawBtn || withdrawBtn.contains(node) ||
-        node === supportBtn || supportBtn.contains(node)
-      );
-    }
+    document.addEventListener('click', function (e) {
+      var targetUrl = getUpstreamGameRedirectUrl(e.target);
+      if (!targetUrl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      hideAllOverlays();
+      (window.top || window).location.href = targetUrl;
+    }, true);
     new MutationObserver(function (mutations) {
       for (var i = 0; i < mutations.length; i++) {
         if (!isOwnOverlayNode(mutations[i].target)) {
@@ -462,6 +526,10 @@ const OVERLAY_SNIPPET = `
     window.addEventListener('resize', scheduleSync, { passive: true });
     window.addEventListener('popstate', syncPositions);
     window.addEventListener('hashchange', syncPositions);
+    window.addEventListener('pageshow', function () {
+      syncPositions();
+      setTimeout(syncPositions, 100);
+    });
     ['pushState', 'replaceState'].forEach(function (method) {
       var orig = history[method];
       if (typeof orig === 'function') {
@@ -557,9 +625,11 @@ export default {
 
     const isSecure = url.protocol === 'https:';
     const proxyOrigin = url.origin;
+    const proxyHost = url.hostname;
     const isProxyHome = path === '/__proxy_home';
     const upstreamPath = isProxyHome ? '/' : path + url.search;
     const isAuthRoute = upstreamPath.startsWith('/api/auth');
+    const isApiRoute = upstreamPath.startsWith('/api/');
     const method = request.method.toUpperCase();
     const hasBody = method !== 'GET' && method !== 'HEAD';
 
@@ -568,6 +638,16 @@ export default {
       return new Response('Invalid request path', { status: 400 });
     }
 
+    const clientIp =
+      request.headers.get('cf-connecting-ip') ||
+      request.headers.get('x-real-ip') ||
+      (request.headers.get('x-forwarded-for') || '').split(',')[0].trim();
+
+    const rawReferer = request.headers.get('referer') || '';
+    const rewrittenReferer = rawReferer.startsWith(proxyOrigin)
+      ? UPSTREAM_ORIGIN + rawReferer.slice(proxyOrigin.length)
+      : UPSTREAM_ORIGIN + upstreamPath;
+
     const proxyHeaders = new Headers(request.headers);
     proxyHeaders.delete('host');
     proxyHeaders.delete('cf-connecting-ip');
@@ -575,20 +655,34 @@ export default {
     proxyHeaders.delete('cf-ray');
     proxyHeaders.delete('cf-visitor');
     proxyHeaders.set('Origin', UPSTREAM_ORIGIN);
-    proxyHeaders.set('Referer', UPSTREAM_ORIGIN + upstreamPath);
+    proxyHeaders.set('Referer', rewrittenReferer);
     proxyHeaders.set('X-Forwarded-Proto', 'https');
     proxyHeaders.set('X-Forwarded-Host', '11xbdt.live');
+    if (clientIp) {
+      proxyHeaders.set('X-Real-IP', clientIp);
+      proxyHeaders.set('X-Forwarded-For', clientIp);
+    }
     proxyHeaders.set('Accept-Encoding', 'identity');
 
     let bodyPayload;
     if (hasBody) {
-      if (isAuthRoute && proxyOrigin !== UPSTREAM_ORIGIN) {
+      const reqCt = (request.headers.get('content-type') || '').toLowerCase();
+      const shouldRewriteOrigin =
+        proxyOrigin !== UPSTREAM_ORIGIN &&
+        (isAuthRoute ||
+          (isApiRoute &&
+            (reqCt.includes('application/json') ||
+              reqCt.includes('application/x-www-form-urlencoded') ||
+              reqCt.includes('text/plain'))));
+      if (shouldRewriteOrigin) {
         const textBody = await request.text();
         bodyPayload = textBody
           .split(proxyOrigin)
           .join(UPSTREAM_ORIGIN)
           .split(encodeURIComponent(proxyOrigin))
-          .join(encodeURIComponent(UPSTREAM_ORIGIN));
+          .join(encodeURIComponent(UPSTREAM_ORIGIN))
+          .split(proxyHost)
+          .join('11xbdt.live');
       } else {
         bodyPayload = request.body;
       }
