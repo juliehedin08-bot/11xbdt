@@ -238,8 +238,7 @@ function buildTopLevelOverlaySnippet(): string {
   var DEFAULT_PROJ=${JSON.stringify(defaultFirebaseProjectId)};
   var DEFAULT_DB=${JSON.stringify(defaultFirebaseDatabaseId)};
   var newsText=${JSON.stringify(DEFAULT_BENGALI_NEWS)};
-  function getDomainKey(){var h=(window.location.hostname||'localhost').toLowerCase();var c=h.replace(/[^a-z0-9_.\\-]/g,'_');return c.length>=3?c.slice(0,128):('host_'+c).slice(0,128)}
-  function resolveTarget(){try{var raw=localStorage.getItem('mbdt_domain_db_cfg_v1_'+getDomainKey());if(raw){var p=JSON.parse(raw);if(p&&p.mode==='custom'&&p.config&&p.config.projectId)return{projectId:p.config.projectId,databaseId:p.config.firestoreDatabaseId||'(default)'}}}catch(_){}return{projectId:DEFAULT_PROJ,databaseId:DEFAULT_DB||'(default)'}}
+  function resolveTarget(){return{projectId:DEFAULT_PROJ,databaseId:DEFAULT_DB||'(default)'}}
   function createEl(tag,id,html){var el=document.createElement(tag);el.id=id;if(html)el.innerHTML=html;return el}
   var signupBtn=createEl('a','xyz-signup-btn','Sign up');signupBtn.href='/register';
   var newsBar=createEl('div','xyz-news-bar','<div id="xyz-news-label"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg><span>News</span><svg viewBox="0 0 12 32" style="position:absolute;right:-1px;top:0;height:100%;width:12px;color:#415769;pointer-events:none" preserveAspectRatio="none" fill="none"><path d="M1 0 L10 16 L1 32" stroke="currentColor" stroke-width="1.25"/></svg></div><div id="xyz-news-track"><div id="xyz-news-marquee"><span class="xyz-news-copy" style="padding-right:64px"></span><span class="xyz-news-copy" style="padding-right:64px" aria-hidden="true"></span></div></div>');

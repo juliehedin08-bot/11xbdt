@@ -21,35 +21,8 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 }
 
 async function startApp() {
-  const isHomeRoute =
-    typeof window !== 'undefined' &&
-    (window.location.pathname === '/' || window.location.pathname === '/index.html');
-
-  const appModulePromise = import('./App.tsx');
-
-  if (isHomeRoute) {
-    void initFirebaseDatabase()
-      .then((info) => {
-        if (info.source === 'domain_registry' && info.mode === 'custom' && typeof window !== 'undefined') {
-          const marker = sessionStorage.getItem('mbdt_db_sync_reload');
-          if (info.updatedAt && marker !== info.updatedAt) {
-            sessionStorage.setItem('mbdt_db_sync_reload', info.updatedAt);
-            window.location.reload();
-          }
-        }
-      })
-      .catch((err) => {
-        console.warn('Database initialization notice:', err);
-      });
-  } else {
-    try {
-      await initFirebaseDatabase();
-    } catch (err) {
-      console.warn('Database initialization notice:', err);
-    }
-  }
-
-  const { default: App } = await appModulePromise;
+  void initFirebaseDatabase();
+  const { default: App } = await import('./App.tsx');
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

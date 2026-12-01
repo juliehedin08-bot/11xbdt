@@ -197,25 +197,7 @@ const OVERLAY_SNIPPET = `
   var DEFAULT_DB = ${JSON.stringify(DEFAULT_FIREBASE_DB_ID)};
   var newsText = ${JSON.stringify(DEFAULT_BENGALI_NEWS)};
 
-  function getDomainKey() {
-    var host = (window.location.hostname || 'localhost').toLowerCase();
-    var cleaned = host.replace(/[^a-z0-9_.\\-]/g, '_');
-    return cleaned.length >= 3 ? cleaned.slice(0, 128) : ('host_' + cleaned).slice(0, 128);
-  }
-
   function resolveActiveFirebaseTarget() {
-    try {
-      var raw = localStorage.getItem('mbdt_domain_db_cfg_v1_' + getDomainKey());
-      if (raw) {
-        var parsed = JSON.parse(raw);
-        if (parsed && parsed.mode === 'custom' && parsed.config && parsed.config.projectId) {
-          return {
-            projectId: parsed.config.projectId,
-            databaseId: parsed.config.firestoreDatabaseId || '(default)'
-          };
-        }
-      }
-    } catch (_) {}
     return { projectId: DEFAULT_PROJ, databaseId: DEFAULT_DB || '(default)' };
   }
 
