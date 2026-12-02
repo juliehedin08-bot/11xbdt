@@ -255,12 +255,23 @@ const OVERLAY_SNIPPET = `
   );
   withdrawBtn.href = '/withdraw';
 
+  function formatWaPhone(p) {
+    var c = String(p || '').replace(/\\D/g, '');
+    if (c.indexOf('01') === 0) c = '88' + c;
+    return c || '8801700000000';
+  }
+  function updateSupportWa(phone) {
+    supportBtn.href = 'https://wa.me/' + formatWaPhone(phone);
+    supportBtn.target = '_blank';
+    supportBtn.rel = 'noopener noreferrer';
+  }
+
   var supportBtn = createEl(
     'a',
     'xyz-support-btn',
     '<img src="/assets/aistudio/depositphotos_164251754-stock-illustration-247-support-customer-care-team_88e665b2.jpg" alt="24/7 Support" draggable="false" />'
   );
-  supportBtn.href = '/contact';
+  updateSupportWa('8801700000000');
   supportBtn.setAttribute('aria-label', '24/7 Customer Support');
 
   function updateNewsDom(text) {
@@ -276,8 +287,12 @@ const OVERLAY_SNIPPET = `
     fetch('https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(target.projectId) + '/databases/' + dbId + '/documents/settings/payment')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
-        var val = data && data.fields && data.fields.newsTickerText && data.fields.newsTickerText.stringValue;
+        var fields = data && data.fields;
+        var val = fields && fields.newsTickerText && fields.newsTickerText.stringValue;
         if (val && val.trim()) updateNewsDom(val.trim());
+        var wa = (fields && fields.supportWhatsappNumber && fields.supportWhatsappNumber.stringValue) ||
+                 (fields && fields.whatsappNumber && fields.whatsappNumber.stringValue);
+        if (wa && wa.trim()) updateSupportWa(wa.trim());
       })
       .catch(function () {});
   }

@@ -40,6 +40,7 @@ export interface VerifiedUser {
   id: string;
   username: string;
   usernameLower: string;
+  password?: string;
   note?: string;
   createdAt: string;
 }

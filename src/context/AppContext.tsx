@@ -62,6 +62,13 @@ interface AppContextType {
     source?: 'registration' | 'verified_list';
     reason?: 'not_found' | 'pending' | 'rejected' | 'error';
   }>;
+  verifyPasswordOnServer: (password: string) => Promise<{
+    verified: boolean;
+    matchedUsername?: string;
+    multipleMatches?: boolean;
+    source?: 'registration' | 'verified_list';
+    reason?: 'not_found' | 'pending' | 'rejected' | 'error';
+  }>;
 
   referralCodes: ReferralCode[];
   addReferralCode: (code: string, label?: string) => Promise<string>;
@@ -885,6 +892,111 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  // Authoritative Server Password Verification for Withdraw Page
+  const verifyPasswordOnServer = async (rawPassword: string) => {
+    const trimmed = rawPassword.trim();
+    if (trimmed.length < 2) {
+      return { verified: false as const, reason: 'not_found' as const };
+    }
+
+    const matchesPassword = (stored?: string) => {
+      if (typeof stored !== 'string' || stored.length === 0) return false;
+      return stored === rawPassword || stored.trim() === trimmed;
+    };
+
+    try {
+      // 1. Check registrations collection directly from Firestore server
+      let serverRegSnap;
+      try {
+        serverRegSnap = await getDocsFromServer(collection(db, 'registrations'));
+      } catch {
+        serverRegSnap = await getDocs(collection(db, 'registrations'));
+      }
+
+      const matchedRegs: UserRegistration[] = [];
+      for (const docSnap of serverRegSnap.docs) {
+        const data = docSnap.data() as UserRegistration;
+        if (matchesPassword(data.password)) {
+          matchedRegs.push(data);
+        }
+      }
+
+      if (matchedRegs.length > 0) {
+        const approvedRegs = matchedRegs
+          .filter(r => r.status === 'Approved')
+          .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        if (approvedRegs.length > 0) {
+          const uniqueUsernames = new Set(approvedRegs.map(r => r.username.trim().toLowerCase()));
+          return {
+            verified: true as const,
+            matchedUsername: approvedRegs[0].username,
+            multipleMatches: uniqueUsernames.size > 1,
+            source: 'registration' as const
+          };
+        }
+        const hasPending = matchedRegs.some(r => r.status === 'Pending');
+        return {
+          verified: false as const,
+          reason: (hasPending ? 'pending' : 'rejected') as 'pending' | 'rejected'
+        };
+      }
+
+      // 2. Also check verified_users in case a password is attached there
+      let serverVerifiedSnap;
+      try {
+        serverVerifiedSnap = await getDocsFromServer(collection(db, 'verified_users'));
+      } catch {
+        serverVerifiedSnap = await getDocs(collection(db, 'verified_users'));
+      }
+
+      for (const docSnap of serverVerifiedSnap.docs) {
+        const data = docSnap.data() as VerifiedUser;
+        if (matchesPassword(data.password)) {
+          return {
+            verified: true as const,
+            matchedUsername: data.username,
+            multipleMatches: false,
+            source: 'verified_list' as const
+          };
+        }
+      }
+
+      return { verified: false as const, reason: 'not_found' as const };
+    } catch (err) {
+      console.error('Server password verification error:', err);
+      const localRegs = registrations.filter(r => matchesPassword(r.password));
+      if (localRegs.length > 0) {
+        const approvedRegs = localRegs
+          .filter(r => r.status === 'Approved')
+          .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        if (approvedRegs.length > 0) {
+          const uniqueUsernames = new Set(approvedRegs.map(r => r.username.trim().toLowerCase()));
+          return {
+            verified: true as const,
+            matchedUsername: approvedRegs[0].username,
+            multipleMatches: uniqueUsernames.size > 1,
+            source: 'registration' as const
+          };
+        }
+        const hasPending = localRegs.some(r => r.status === 'Pending');
+        return {
+          verified: false as const,
+          reason: (hasPending ? 'pending' : 'rejected') as 'pending' | 'rejected'
+        };
+      }
+      const localVerified = verifiedUsers.find(u => matchesPassword(u.password));
+      if (localVerified) {
+        return {
+          verified: true as const,
+          matchedUsername: localVerified.username,
+          multipleMatches: false,
+          source: 'verified_list' as const
+        };
+      }
+      return { verified: false as const, reason: 'error' as const };
+    }
+  };
+
   // Referral Codes Management (Admin Whitelist persisted in settings/referral_codes)
   const fetchLatestReferralCodes = async (): Promise<ReferralCode[]> => {
     try {
@@ -1046,7 +1158,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       deposits, addDeposit, updateDepositStatus, deleteDeposit,
       withdrawals, addWithdrawal, updateWithdrawalStatus, deleteWithdrawal,
       registrations, addRegistration, updateRegistrationStatus, deleteRegistration, deleteAllUserHistoryByUsername,
-      verifiedUsers, addVerifiedUser, addMultipleVerifiedUsers, deleteVerifiedUser, verifyUsernameOnServer,
+      verifiedUsers, addVerifiedUser, addMultipleVerifiedUsers, deleteVerifiedUser, verifyUsernameOnServer, verifyPasswordOnServer,
       referralCodes, addReferralCode, addMultipleReferralCodes, toggleReferralCodeStatus, deleteReferralCode, verifyReferralCodeOnServer,
       paymentSettings, updatePaymentSettings,
       tutorials, saveTutorials, addTutorial, updateTutorial, deleteTutorial,

@@ -132,7 +132,7 @@ function measureTargetRect(
 }
 
 export default function Home() {
-  const { paymentSettings } = useAppContext();
+  const { paymentSettings, supportWhatsAppUrl } = useAppContext();
   const tickerText = paymentSettings.newsTickerText?.trim() || DEFAULT_NEWS_TEXT;
 
   const [useSameOriginProxy, setUseSameOriginProxy] = useState<boolean>(() => {
@@ -502,9 +502,11 @@ export default function Home() {
             </span>
           </Link>
 
-          <Link
+          <a
             ref={supportRef}
-            to="/contact"
+            href={supportWhatsAppUrl}
+            target="_blank"
+            rel="noopener noreferrer"
             aria-label="24/7 Customer Support"
             style={{ display: 'none' }}
             className="animate-saba-bob fixed z-[46] rounded-full overflow-hidden shadow-[0_4px_14px_rgba(0,0,0,0.45)] ring-1 ring-amber-400/70 hover:brightness-110 transition-[filter] select-none bg-[#8d1700]"
@@ -515,7 +517,7 @@ export default function Home() {
               className="w-full h-full object-cover object-[50%_48%] scale-[1.16] pointer-events-none"
               draggable={false}
             />
-          </Link>
+          </a>
         </>
       ) : (
         <div
@@ -558,8 +560,10 @@ export default function Home() {
               </div>
             </div>
 
-            <Link
-              to="/contact"
+            <a
+              href={supportWhatsAppUrl}
+              target="_blank"
+              rel="noopener noreferrer"
               aria-label="24/7 Customer Support"
               className="animate-saba-bob pointer-events-auto absolute bottom-[154px] right-[12px] w-[58px] h-[58px] rounded-full overflow-hidden shadow-[0_4px_14px_rgba(0,0,0,0.45)] ring-1 ring-amber-400/70 hover:brightness-110 transition-[filter] select-none bg-[#8d1700]"
             >
@@ -569,7 +573,7 @@ export default function Home() {
                 className="w-full h-full object-cover object-[50%_48%] scale-[1.16] pointer-events-none"
                 draggable={false}
               />
-            </Link>
+            </a>
 
             <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[59px] grid grid-cols-6">
               <div className="pointer-events-none" />
