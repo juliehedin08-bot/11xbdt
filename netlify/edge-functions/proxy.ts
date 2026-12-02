@@ -54,30 +54,6 @@ function isLocalStaticAsset(reqPath: string): boolean {
   return LOCAL_STATIC_PREFIXES.some((prefix) => reqPath.startsWith(prefix));
 }
 
-function isLiveUpstreamPath(reqPath: string): boolean {
-  if (!reqPath) return false;
-  const p = reqPath.toLowerCase();
-  return (
-    p === '/user/sports/live-matches' ||
-    p.startsWith('/user/sports/live-matches/') ||
-    p === '/user/sports/in-play' ||
-    p.startsWith('/user/sports/in-play/') ||
-    p === '/user/sports/inplay' ||
-    p.startsWith('/user/sports/inplay/') ||
-    p === '/user/sports/match-odds' ||
-    p.startsWith('/user/sports/match-odds/') ||
-    p === '/user/sports/match' ||
-    p.startsWith('/user/sports/match/') ||
-    p === '/user/sports/live' ||
-    p.startsWith('/user/sports/live/')
-  );
-}
-
-function buildTopRedirectShim(targetUrl: string): string {
-  const safeTarget = JSON.stringify(targetUrl);
-  return `<!doctype html><html><head><meta charset="utf-8"><script>try{(window.top||window).location.replace(${safeTarget});}catch(e){window.location.replace(${safeTarget});}</script></head><body></body></html>`;
-}
-
 function rewriteSetCookie(cookieHeader: string, isSecure: boolean): string {
   let updated = cookieHeader.replace(/;\s*domain=[^;]+/gi, '');
   if (isSecure) {
@@ -119,11 +95,7 @@ function buildTopLevelOverlaySnippet(): string {
   window.__xyzOverlayInitialized=true;
   var DEFAULT_PROJ=${JSON.stringify(DEFAULT_FIREBASE_PROJECT_ID)};
   var DEFAULT_DB=${JSON.stringify(DEFAULT_FIREBASE_DB_ID)};
-  var UPSTREAM_SITE=${JSON.stringify(UPSTREAM_ORIGIN)};
   var newsText=${JSON.stringify(DEFAULT_BENGALI_NEWS)};
-  function isLivePath(p){if(!p)return false;var s=p.toLowerCase();return s==='/user/sports/live-matches'||s.indexOf('/user/sports/live-matches/')===0||s==='/user/sports/in-play'||s.indexOf('/user/sports/in-play/')===0||s==='/user/sports/inplay'||s.indexOf('/user/sports/inplay/')===0||s==='/user/sports/match-odds'||s.indexOf('/user/sports/match-odds/')===0||s==='/user/sports/match'||s.indexOf('/user/sports/match/')===0||s==='/user/sports/live'||s.indexOf('/user/sports/live/')===0}
-  function redirectTopToLive(ps){var sp=ps&&ps.charAt(0)==='/'?ps:'/user/sports/live-matches';var d=UPSTREAM_SITE+sp;try{(window.top||window).location.href=d}catch(_){window.location.href=d}}
-  if(isLivePath(window.location.pathname||'')){redirectTopToLive(window.location.pathname+(window.location.search||''));return}
   function resolveTarget(){return{projectId:DEFAULT_PROJ,databaseId:DEFAULT_DB||'(default)'}}
   function createEl(tag,id,html){var el=document.createElement(tag);el.id=id;if(html)el.innerHTML=html;return el}
   var signupBtn=createEl('a','xyz-signup-btn','Sign up');signupBtn.href='/register';
@@ -145,8 +117,7 @@ function buildTopLevelOverlaySnippet(): string {
   function sync(){if(!ensureMounted())return;if(isHiddenContext()){setS(signupBtn,'display','none');setS(newsBar,'display','none');setS(depositBtn,'display','none');setS(withdrawBtn,'display','none');setS(supportBtn,'display','none');return}var he=document.querySelector('header[class*="TopNav-module"]');var hb=he?Math.max(0,he.getBoundingClientRect().bottom):0;placeRect(signupBtn,document.querySelector('header[class*="TopNav-module"] a[class*="guestSignup"]'),'inline-flex',0);placeRect(newsBar,document.querySelector('[class*="NewsBar-module__"][class*="__box"]'),'flex',hb);var ng=document.querySelector('nav[class*="BottomNav-module"] [class*="BottomNav-module"][class*="__grid"]');placeRect(depositBtn,ng&&ng.children?ng.children[1]:null,'flex',0);placeRect(withdrawBtn,ng&&ng.children?ng.children[4]:null,'flex',0);var sb=document.querySelector('a[class*="SabasButton-module"]');if(sb&&sb.isConnected){var sr=sb.getBoundingClientRect();if(sr.width>=10&&sr.height>=10&&sr.bottom>hb+1&&sr.top<window.innerHeight&&isExposed(sb,supportBtn,sr,hb)){var sz=Math.min(58,Math.max(46,Math.round(sr.width-8)));var st=sr.top-sz-8;if(st>=hb+4){setS(supportBtn,'left',(sr.left+(sr.width-sz)/2)+'px');setS(supportBtn,'top',st+'px');setS(supportBtn,'width',sz+'px');setS(supportBtn,'height',sz+'px');setS(supportBtn,'display','flex');try{var si=sb.querySelector('img')||sb;var sa=si.getAnimations&&si.getAnimations()[0];var sp=supportBtn.getAnimations&&supportBtn.getAnimations()[0];if(sa&&sp&&typeof sa.currentTime==='number'&&typeof sp.currentTime==='number'&&Math.abs(sp.currentTime-sa.currentTime)>35)sp.currentTime=sa.currentTime}catch(_){}}else setS(supportBtn,'display','none')}else setS(supportBtn,'display','none')}else setS(supportBtn,'display','none')}
   var raf=false;function sched(){if(raf)return;raf=true;requestAnimationFrame(function(){raf=false;sync()})}
   function isOwn(n){return n&&n.nodeType===1&&(n===signupBtn||signupBtn.contains(n)||n===newsBar||newsBar.contains(n)||n===depositBtn||depositBtn.contains(n)||n===withdrawBtn||withdrawBtn.contains(n)||n===supportBtn||supportBtn.contains(n))}
-  function handleLiveClick(ev){var raw=ev.target;if(!raw)return;var el=raw.nodeType===1?raw:raw.parentElement;if(!el||isOwn(el)||el.closest('#xyz-signup-btn,#xyz-news-bar,#xyz-deposit-btn,#xyz-withdraw-btn,#xyz-support-btn'))return;var tv=el.closest('[class*="TopNav-module"][class*="__tvSlot"], button.tv-btn');if(tv){ev.preventDefault();ev.stopPropagation();if(typeof ev.stopImmediatePropagation==='function')ev.stopImmediatePropagation();var tva=tv.closest('a[href]');var tvp='/user/sports/live-matches';if(tva){try{var tvu=new URL(tva.getAttribute('href')||'',window.location.href);if(tvu.pathname&&tvu.pathname!=='/')tvp=tvu.pathname+tvu.search}catch(_){}}else if(window.location.pathname&&window.location.pathname.indexOf('/user/sports')===0){tvp=window.location.pathname+(window.location.search||'')}redirectTopToLive(tvp);return}var sc=el.closest('[class*="SportsCards-module"]');if(sc){ev.preventDefault();ev.stopPropagation();if(typeof ev.stopImmediatePropagation==='function')ev.stopImmediatePropagation();var cl=el.closest('a[href]')||sc.closest('a[href]')||sc.querySelector('a[href]');var cp='/user/sports/live-matches';if(cl){try{var cu=new URL(cl.getAttribute('href')||'',window.location.href);if(cu.pathname&&cu.pathname!=='/')cp=cu.pathname+cu.search}catch(_){}}redirectTopToLive(cp);return}var le=el.closest('a[href]');if(le){var rh=le.getAttribute('href')||'';if(rh&&rh!=='#'&&rh.indexOf('javascript:')!==0){try{var lu=new URL(rh,window.location.href);if((lu.origin===window.location.origin||lu.origin===UPSTREAM_SITE)&&isLivePath(lu.pathname)){ev.preventDefault();ev.stopPropagation();if(typeof ev.stopImmediatePropagation==='function')ev.stopImmediatePropagation();redirectTopToLive(lu.pathname+lu.search)}}catch(_){}}}}
-  function boot(){loadNews();sync();setTimeout(sync,150);setTimeout(sync,500);new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){if(!isOwn(ms[i].target)){sched();return}}}).observe(document.body||document.documentElement,{childList:true,subtree:true});document.addEventListener('click',handleLiveClick,true);window.addEventListener('scroll',sched,{passive:true});window.addEventListener('resize',sched,{passive:true});window.addEventListener('popstate',function(){if(isLivePath(window.location.pathname||'')){redirectTopToLive(window.location.pathname+(window.location.search||''));return}sync()});window.addEventListener('hashchange',function(){if(isLivePath(window.location.pathname||'')){redirectTopToLive(window.location.pathname+(window.location.search||''));return}sync()});['pushState','replaceState'].forEach(function(m){var o=history[m];if(typeof o==='function')history[m]=function(){var nu=arguments[2];if(typeof nu==='string'&&nu){try{var p=new URL(nu,window.location.href);if(isLivePath(p.pathname)){redirectTopToLive(p.pathname+p.search);return}}catch(_){}}var r=o.apply(this,arguments);if(isLivePath(window.location.pathname||'')){redirectTopToLive(window.location.pathname+(window.location.search||''));return r}sync();sched();return r}});setInterval(sync,750)}
+  function boot(){loadNews();sync();setTimeout(sync,150);setTimeout(sync,500);new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){if(!isOwn(ms[i].target)){sched();return}}}).observe(document.body||document.documentElement,{childList:true,subtree:true});window.addEventListener('scroll',sched,{passive:true});window.addEventListener('resize',sched,{passive:true});window.addEventListener('popstate',sync);window.addEventListener('hashchange',sync);['pushState','replaceState'].forEach(function(m){var o=history[m];if(typeof o==='function')history[m]=function(){var r=o.apply(this,arguments);sync();sched();return r}});setInterval(sync,750)}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
 })();
 </script>`;
@@ -214,37 +185,6 @@ export default async function handler(
   const isAuthRoute = upstreamPath.startsWith('/api/auth');
   const method = request.method.toUpperCase();
   const hasBody = method !== 'GET' && method !== 'HEAD';
-
-  const secFetchDest = (request.headers.get('sec-fetch-dest') || '').toLowerCase();
-  const secFetchMode = (request.headers.get('sec-fetch-mode') || '').toLowerCase();
-  const acceptHeader = (request.headers.get('accept') || '').toLowerCase();
-  if (
-    !isProxyHome &&
-    !isNextRscOrAction &&
-    (method === 'GET' || method === 'HEAD') &&
-    isLiveUpstreamPath(reqPath) &&
-    (secFetchDest === 'iframe' ||
-      secFetchDest === 'document' ||
-      secFetchMode === 'navigate' ||
-      acceptHeader.includes('text/html'))
-  ) {
-    if (secFetchDest === 'iframe') {
-      return new Response(buildTopRedirectShim(targetUrl.toString()), {
-        status: 200,
-        headers: {
-          'content-type': 'text/html; charset=utf-8',
-          'cache-control': 'no-store, no-cache, must-revalidate',
-        },
-      });
-    }
-    return new Response(null, {
-      status: 302,
-      headers: {
-        location: targetUrl.toString(),
-        'cache-control': 'no-store, no-cache, must-revalidate',
-      },
-    });
-  }
 
   const rawReferer = request.headers.get('referer') || '';
   const rewrittenReferer = rawReferer.startsWith(proxyOrigin)

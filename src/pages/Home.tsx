@@ -131,40 +131,6 @@ function measureTargetRect(
   };
 }
 
-const UPSTREAM_SITE_ORIGIN = 'https://11xbdt.live';
-
-function isLiveUpstreamPath(reqPath: string): boolean {
-  if (!reqPath) return false;
-  const p = reqPath.toLowerCase();
-  return (
-    p === '/user/sports/live-matches' ||
-    p.startsWith('/user/sports/live-matches/') ||
-    p === '/user/sports/in-play' ||
-    p.startsWith('/user/sports/in-play/') ||
-    p === '/user/sports/inplay' ||
-    p.startsWith('/user/sports/inplay/') ||
-    p === '/user/sports/match-odds' ||
-    p.startsWith('/user/sports/match-odds/') ||
-    p === '/user/sports/match' ||
-    p.startsWith('/user/sports/match/') ||
-    p === '/user/sports/live' ||
-    p.startsWith('/user/sports/live/')
-  );
-}
-
-function redirectTopToLiveUpstream(pathAndSearch: string) {
-  const safePath =
-    pathAndSearch && pathAndSearch.startsWith('/')
-      ? pathAndSearch
-      : '/user/sports/live-matches';
-  const targetUrl = `${UPSTREAM_SITE_ORIGIN}${safePath}`;
-  try {
-    (window.top || window).location.href = targetUrl;
-  } catch {
-    window.location.href = targetUrl;
-  }
-}
-
 export default function Home() {
   const { paymentSettings } = useAppContext();
   const tickerText = paymentSettings.newsTickerText?.trim() || DEFAULT_NEWS_TEXT;
@@ -266,12 +232,6 @@ export default function Home() {
       attachFrameListeners(win, doc);
 
       const path = win.location.pathname || '/';
-      if (isLiveUpstreamPath(path)) {
-        hideAll();
-        redirectTopToLiveUpstream(`${path}${win.location.search || ''}`);
-        return;
-      }
-
       const isLoginPath = path === '/login' || path.startsWith('/login/');
       if (isLoginPath) {
         hideAll();
@@ -378,21 +338,11 @@ export default function Home() {
       });
     };
 
-    let attachedClickHandler: ((ev: MouseEvent) => void) | null = null;
-
     const detachFrameListeners = () => {
       if (observer) {
         observer.disconnect();
         observer = null;
       }
-      if (attachedDoc && attachedClickHandler) {
-        try {
-          attachedDoc.removeEventListener('click', attachedClickHandler, true);
-        } catch {
-          // Ignore detached cross-origin documents
-        }
-      }
-      attachedClickHandler = null;
       if (attachedWin) {
         try {
           attachedWin.removeEventListener('scroll', scheduleSync);
@@ -414,88 +364,6 @@ export default function Home() {
       attachedDoc = doc;
 
       try {
-        attachedClickHandler = (ev: MouseEvent) => {
-          const rawTarget = ev.target as Node | null;
-          if (!rawTarget) return;
-          const el = rawTarget.nodeType === 1 ? (rawTarget as Element) : rawTarget.parentElement;
-          if (!el) return;
-
-          const tvTrigger = el.closest('[class*="TopNav-module"][class*="__tvSlot"], button.tv-btn');
-          if (tvTrigger) {
-            ev.preventDefault();
-            ev.stopPropagation();
-            if (typeof ev.stopImmediatePropagation === 'function') {
-              ev.stopImmediatePropagation();
-            }
-            const anchor = tvTrigger.closest('a[href]');
-            let tvPath = '/user/sports/live-matches';
-            if (anchor) {
-              try {
-                const parsed = new URL(anchor.getAttribute('href') || '', win.location.href);
-                if (parsed.pathname && parsed.pathname !== '/') {
-                  tvPath = `${parsed.pathname}${parsed.search}`;
-                }
-              } catch {
-                // Keep default live-matches path
-              }
-            } else if (win.location.pathname && win.location.pathname.startsWith('/user/sports')) {
-              tvPath = `${win.location.pathname}${win.location.search || ''}`;
-            }
-            redirectTopToLiveUpstream(tvPath);
-            return;
-          }
-
-          const sportsCard = el.closest('[class*="SportsCards-module"]');
-          if (sportsCard) {
-            ev.preventDefault();
-            ev.stopPropagation();
-            if (typeof ev.stopImmediatePropagation === 'function') {
-              ev.stopImmediatePropagation();
-            }
-            const cardLink =
-              el.closest('a[href]') ||
-              sportsCard.closest('a[href]') ||
-              sportsCard.querySelector('a[href]');
-            let cardPath = '/user/sports/live-matches';
-            if (cardLink) {
-              try {
-                const parsed = new URL(cardLink.getAttribute('href') || '', win.location.href);
-                if (parsed.pathname && parsed.pathname !== '/') {
-                  cardPath = `${parsed.pathname}${parsed.search}`;
-                }
-              } catch {
-                // Keep default live-matches path
-              }
-            }
-            redirectTopToLiveUpstream(cardPath);
-            return;
-          }
-
-          const linkEl = el.closest('a[href]');
-          if (linkEl) {
-            const rawHref = linkEl.getAttribute('href') || '';
-            if (rawHref && rawHref !== '#' && !rawHref.startsWith('javascript:')) {
-              try {
-                const parsed = new URL(rawHref, win.location.href);
-                if (
-                  (parsed.origin === win.location.origin || parsed.origin === UPSTREAM_SITE_ORIGIN) &&
-                  isLiveUpstreamPath(parsed.pathname)
-                ) {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  if (typeof ev.stopImmediatePropagation === 'function') {
-                    ev.stopImmediatePropagation();
-                  }
-                  redirectTopToLiveUpstream(`${parsed.pathname}${parsed.search}`);
-                }
-              } catch {
-                // Ignore malformed href
-              }
-            }
-          }
-        };
-        doc.addEventListener('click', attachedClickHandler, true);
-
         win.addEventListener('scroll', scheduleSync, { passive: true });
         win.addEventListener('resize', scheduleSync, { passive: true });
         win.addEventListener('popstate', syncPositions);
@@ -511,23 +379,7 @@ export default function Home() {
                 this: History,
                 ...args: Parameters<History['pushState']>
               ) {
-                const nextUrl = args[2];
-                if (typeof nextUrl === 'string' && nextUrl) {
-                  try {
-                    const parsed = new URL(nextUrl, win.location.href);
-                    if (isLiveUpstreamPath(parsed.pathname)) {
-                      redirectTopToLiveUpstream(`${parsed.pathname}${parsed.search}`);
-                      return;
-                    }
-                  } catch {
-                    // Fall through to default push/replace
-                  }
-                }
                 const ret = orig.apply(this, args);
-                if (isLiveUpstreamPath(win.location.pathname)) {
-                  redirectTopToLiveUpstream(`${win.location.pathname}${win.location.search || ''}`);
-                  return ret;
-                }
                 syncPositions();
                 scheduleSync();
                 return ret;

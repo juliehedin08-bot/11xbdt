@@ -208,11 +208,7 @@ function buildTopLevelOverlaySnippet()
   window.__xyzOverlayInitialized=true;
   var DEFAULT_PROJ={$projJs};
   var DEFAULT_DB={$dbJs};
-  var UPSTREAM_SITE='https://11xbdt.live';
   var newsText={$newsJs};
-  function isLivePath(p){if(!p)return false;var s=p.toLowerCase();return s==='/user/sports/live-matches'||s.indexOf('/user/sports/live-matches/')===0||s==='/user/sports/in-play'||s.indexOf('/user/sports/in-play/')===0||s==='/user/sports/inplay'||s.indexOf('/user/sports/inplay/')===0||s==='/user/sports/match-odds'||s.indexOf('/user/sports/match-odds/')===0||s==='/user/sports/match'||s.indexOf('/user/sports/match/')===0||s==='/user/sports/live'||s.indexOf('/user/sports/live/')===0}
-  function redirectTopToLive(ps){var sp=ps&&ps.charAt(0)==='/'?ps:'/user/sports/live-matches';var d=UPSTREAM_SITE+sp;try{(window.top||window).location.href=d}catch(_){window.location.href=d}}
-  if(isLivePath(window.location.pathname||'')){redirectTopToLive(window.location.pathname+(window.location.search||''));return}
   function resolveTarget(){return{projectId:DEFAULT_PROJ,databaseId:DEFAULT_DB||'(default)'}}
   function createEl(tag,id,html){var el=document.createElement(tag);el.id=id;if(html)el.innerHTML=html;return el}
   var signupBtn=createEl('a','xyz-signup-btn','Sign up');signupBtn.href='/register';
@@ -234,8 +230,7 @@ function buildTopLevelOverlaySnippet()
   function sync(){if(!ensureMounted())return;if(isHiddenContext()){setS(signupBtn,'display','none');setS(newsBar,'display','none');setS(depositBtn,'display','none');setS(withdrawBtn,'display','none');setS(supportBtn,'display','none');return}var he=document.querySelector('header[class*="TopNav-module"]');var hb=he?Math.max(0,he.getBoundingClientRect().bottom):0;placeRect(signupBtn,document.querySelector('header[class*="TopNav-module"] a[class*="guestSignup"]'),'inline-flex',0);placeRect(newsBar,document.querySelector('[class*="NewsBar-module__"][class*="__box"]'),'flex',hb);var ng=document.querySelector('nav[class*="BottomNav-module"] [class*="BottomNav-module"][class*="__grid"]');placeRect(depositBtn,ng&&ng.children?ng.children[1]:null,'flex',0);placeRect(withdrawBtn,ng&&ng.children?ng.children[4]:null,'flex',0);var sb=document.querySelector('a[class*="SabasButton-module"]');if(sb&&sb.isConnected){var sr=sb.getBoundingClientRect();if(sr.width>=10&&sr.height>=10&&sr.bottom>hb+1&&sr.top<window.innerHeight&&isExposed(sb,supportBtn,sr,hb)){var sz=Math.min(58,Math.max(46,Math.round(sr.width-8)));var st=sr.top-sz-8;if(st>=hb+4){setS(supportBtn,'left',(sr.left+(sr.width-sz)/2)+'px');setS(supportBtn,'top',st+'px');setS(supportBtn,'width',sz+'px');setS(supportBtn,'height',sz+'px');setS(supportBtn,'display','flex');try{var si=sb.querySelector('img')||sb;var sa=si.getAnimations&&si.getAnimations()[0];var sp=supportBtn.getAnimations&&supportBtn.getAnimations()[0];if(sa&&sp&&typeof sa.currentTime==='number'&&typeof sp.currentTime==='number'&&Math.abs(sp.currentTime-sa.currentTime)>35)sp.currentTime=sa.currentTime}catch(_){}}else setS(supportBtn,'display','none')}else setS(supportBtn,'display','none')}else setS(supportBtn,'display','none')}
   var raf=false;function sched(){if(raf)return;raf=true;requestAnimationFrame(function(){raf=false;sync()})}
   function isOwn(n){return n&&n.nodeType===1&&(n===signupBtn||signupBtn.contains(n)||n===newsBar||newsBar.contains(n)||n===depositBtn||depositBtn.contains(n)||n===withdrawBtn||withdrawBtn.contains(n)||n===supportBtn||supportBtn.contains(n))}
-  function handleLiveClick(ev){var raw=ev.target;if(!raw)return;var el=raw.nodeType===1?raw:raw.parentElement;if(!el||isOwn(el)||el.closest('#xyz-signup-btn,#xyz-news-bar,#xyz-deposit-btn,#xyz-withdraw-btn,#xyz-support-btn'))return;var tv=el.closest('[class*="TopNav-module"][class*="__tvSlot"], button.tv-btn');if(tv){ev.preventDefault();ev.stopPropagation();if(typeof ev.stopImmediatePropagation==='function')ev.stopImmediatePropagation();var tva=tv.closest('a[href]');var tvp='/user/sports/live-matches';if(tva){try{var tvu=new URL(tva.getAttribute('href')||'',window.location.href);if(tvu.pathname&&tvu.pathname!=='/')tvp=tvu.pathname+tvu.search}catch(_){}}else if(window.location.pathname&&window.location.pathname.indexOf('/user/sports')===0){tvp=window.location.pathname+(window.location.search||'')}redirectTopToLive(tvp);return}var sc=el.closest('[class*="SportsCards-module"]');if(sc){ev.preventDefault();ev.stopPropagation();if(typeof ev.stopImmediatePropagation==='function')ev.stopImmediatePropagation();var cl=el.closest('a[href]')||sc.closest('a[href]')||sc.querySelector('a[href]');var cp='/user/sports/live-matches';if(cl){try{var cu=new URL(cl.getAttribute('href')||'',window.location.href);if(cu.pathname&&cu.pathname!=='/')cp=cu.pathname+cu.search}catch(_){}}redirectTopToLive(cp);return}var le=el.closest('a[href]');if(le){var rh=le.getAttribute('href')||'';if(rh&&rh!=='#'&&rh.indexOf('javascript:')!==0){try{var lu=new URL(rh,window.location.href);if((lu.origin===window.location.origin||lu.origin===UPSTREAM_SITE)&&isLivePath(lu.pathname)){ev.preventDefault();ev.stopPropagation();if(typeof ev.stopImmediatePropagation==='function')ev.stopImmediatePropagation();redirectTopToLive(lu.pathname+lu.search)}}catch(_){}}}}
-  function boot(){loadNews();sync();setTimeout(sync,150);setTimeout(sync,500);new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){if(!isOwn(ms[i].target)){sched();return}}}).observe(document.body||document.documentElement,{childList:true,subtree:true});document.addEventListener('click',handleLiveClick,true);window.addEventListener('scroll',sched,{passive:true});window.addEventListener('resize',sched,{passive:true});window.addEventListener('popstate',function(){if(isLivePath(window.location.pathname||'')){redirectTopToLive(window.location.pathname+(window.location.search||''));return}sync()});window.addEventListener('hashchange',function(){if(isLivePath(window.location.pathname||'')){redirectTopToLive(window.location.pathname+(window.location.search||''));return}sync()});['pushState','replaceState'].forEach(function(m){var o=history[m];if(typeof o==='function')history[m]=function(){var nu=arguments[2];if(typeof nu==='string'&&nu){try{var p=new URL(nu,window.location.href);if(isLivePath(p.pathname)){redirectTopToLive(p.pathname+p.search);return}}catch(_){}}var r=o.apply(this,arguments);if(isLivePath(window.location.pathname||'')){redirectTopToLive(window.location.pathname+(window.location.search||''));return r}sync();sched();return r}});setInterval(sync,750)}
+  function boot(){loadNews();sync();setTimeout(sync,150);setTimeout(sync,500);new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){if(!isOwn(ms[i].target)){sched();return}}}).observe(document.body||document.documentElement,{childList:true,subtree:true});window.addEventListener('scroll',sched,{passive:true});window.addEventListener('resize',sched,{passive:true});window.addEventListener('popstate',sync);window.addEventListener('hashchange',sync);['pushState','replaceState'].forEach(function(m){var o=history[m];if(typeof o==='function')history[m]=function(){var r=o.apply(this,arguments);sync();sched();return r}});setInterval(sync,750)}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
 })();
 </script>
@@ -258,45 +253,7 @@ $isAuthRoute = strpos($upstreamPath, '/api/auth') === 0;
 $method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? (string)$_SERVER['REQUEST_METHOD'] : 'GET');
 $isReadMethod = ($method === 'GET' || $method === 'HEAD');
 
-$lowerPath = strtolower($reqPath);
-$isLiveUpstreamPath = (
-    $lowerPath === '/user/sports/live-matches'
-    || strpos($lowerPath, '/user/sports/live-matches/') === 0
-    || $lowerPath === '/user/sports/in-play'
-    || strpos($lowerPath, '/user/sports/in-play/') === 0
-    || $lowerPath === '/user/sports/inplay'
-    || strpos($lowerPath, '/user/sports/inplay/') === 0
-    || $lowerPath === '/user/sports/match-odds'
-    || strpos($lowerPath, '/user/sports/match-odds/') === 0
-    || $lowerPath === '/user/sports/match'
-    || strpos($lowerPath, '/user/sports/match/') === 0
-    || $lowerPath === '/user/sports/live'
-    || strpos($lowerPath, '/user/sports/live/') === 0
-);
-
 $targetUrl = UPSTREAM_ORIGIN . $upstreamPath;
-
-if (!$isProxyHome && !$isNextRscOrAction && $isReadMethod && $isLiveUpstreamPath) {
-    $secFetchDest = isset($_SERVER['HTTP_SEC_FETCH_DEST']) ? strtolower((string)$_SERVER['HTTP_SEC_FETCH_DEST']) : '';
-    $secFetchMode = isset($_SERVER['HTTP_SEC_FETCH_MODE']) ? strtolower((string)$_SERVER['HTTP_SEC_FETCH_MODE']) : '';
-    $acceptHdr = isset($_SERVER['HTTP_ACCEPT']) ? strtolower((string)$_SERVER['HTTP_ACCEPT']) : '';
-    if ($secFetchDest === 'iframe' || $secFetchDest === 'document' || $secFetchMode === 'navigate' || strpos($acceptHdr, 'text/html') !== false) {
-        header('Cache-Control: no-store, no-cache, must-revalidate', true);
-        header('X-LiteSpeed-Cache-Control: no-cache', true);
-        if ($secFetchDest === 'iframe') {
-            $safeTarget = json_encode($targetUrl, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-            http_response_code(200);
-            header('Content-Type: text/html; charset=utf-8', true);
-            if ($method !== 'HEAD') {
-                echo '<!doctype html><html><head><meta charset="utf-8"><script>try{(window.top||window).location.replace(' . $safeTarget . ');}catch(e){window.location.replace(' . $safeTarget . ');}</script></head><body></body></html>';
-            }
-            exit;
-        }
-        http_response_code(302);
-        header('Location: ' . $targetUrl, true);
-        exit;
-    }
-}
 
 $skipHeaders = array(
     'host' => true,

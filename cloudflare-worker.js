@@ -69,34 +69,6 @@ function isLocalStaticAsset(reqPath) {
   return LOCAL_STATIC_PREFIXES.some((prefix) => reqPath.startsWith(prefix));
 }
 
-function isLiveUpstreamPath(reqPath) {
-  if (!reqPath) return false;
-  const p = reqPath.toLowerCase();
-  return (
-    p === '/user/sports/live-matches' ||
-    p.startsWith('/user/sports/live-matches/') ||
-    p === '/user/sports/in-play' ||
-    p.startsWith('/user/sports/in-play/') ||
-    p === '/user/sports/inplay' ||
-    p.startsWith('/user/sports/inplay/') ||
-    p === '/user/sports/match-odds' ||
-    p.startsWith('/user/sports/match-odds/') ||
-    p === '/user/sports/match' ||
-    p.startsWith('/user/sports/match/') ||
-    p === '/user/sports/live' ||
-    p.startsWith('/user/sports/live/')
-  );
-}
-
-function buildTopRedirectShim(targetUrl) {
-  const safeTarget = JSON.stringify(targetUrl);
-  return (
-    '<!doctype html><html><head><meta charset="utf-8"><script>' +
-    'try{(window.top||window).location.replace(' + safeTarget + ');}catch(e){window.location.replace(' + safeTarget + ');}' +
-    '</script></head><body></body></html>'
-  );
-}
-
 const OVERLAY_SNIPPET = `
 <style id="xyz-overlay-styles">
   #xyz-signup-btn,
@@ -223,36 +195,7 @@ const OVERLAY_SNIPPET = `
 
   var DEFAULT_PROJ = ${JSON.stringify(DEFAULT_FIREBASE_PROJECT_ID)};
   var DEFAULT_DB = ${JSON.stringify(DEFAULT_FIREBASE_DB_ID)};
-  var UPSTREAM_SITE = ${JSON.stringify(UPSTREAM_ORIGIN)};
   var newsText = ${JSON.stringify(DEFAULT_BENGALI_NEWS)};
-
-  function isLivePath(p) {
-    if (!p) return false;
-    var s = p.toLowerCase();
-    return (
-      s === '/user/sports/live-matches' || s.indexOf('/user/sports/live-matches/') === 0 ||
-      s === '/user/sports/in-play' || s.indexOf('/user/sports/in-play/') === 0 ||
-      s === '/user/sports/inplay' || s.indexOf('/user/sports/inplay/') === 0 ||
-      s === '/user/sports/match-odds' || s.indexOf('/user/sports/match-odds/') === 0 ||
-      s === '/user/sports/match' || s.indexOf('/user/sports/match/') === 0 ||
-      s === '/user/sports/live' || s.indexOf('/user/sports/live/') === 0
-    );
-  }
-
-  function redirectTopToLive(pathAndSearch) {
-    var safePath = pathAndSearch && pathAndSearch.charAt(0) === '/' ? pathAndSearch : '/user/sports/live-matches';
-    var dest = UPSTREAM_SITE + safePath;
-    try {
-      (window.top || window).location.href = dest;
-    } catch (_) {
-      window.location.href = dest;
-    }
-  }
-
-  if (isLivePath(window.location.pathname || '')) {
-    redirectTopToLive(window.location.pathname + (window.location.search || ''));
-    return;
-  }
 
   function resolveActiveFirebaseTarget() {
     return { projectId: DEFAULT_PROJ, databaseId: DEFAULT_DB || '(default)' };
@@ -497,101 +440,15 @@ const OVERLAY_SNIPPET = `
       childList: true,
       subtree: true
     });
-    function handleLiveClick(ev) {
-      var raw = ev.target;
-      if (!raw) return;
-      var el = raw.nodeType === 1 ? raw : raw.parentElement;
-      if (!el || isOwnOverlayNode(el) || el.closest('#xyz-signup-btn,#xyz-news-bar,#xyz-deposit-btn,#xyz-withdraw-btn,#xyz-support-btn')) return;
-
-      var tvTrigger = el.closest('[class*="TopNav-module"][class*="__tvSlot"], button.tv-btn');
-      if (tvTrigger) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-        var tvAnchor = tvTrigger.closest('a[href]');
-        var tvPath = '/user/sports/live-matches';
-        if (tvAnchor) {
-          try {
-            var tvParsed = new URL(tvAnchor.getAttribute('href') || '', window.location.href);
-            if (tvParsed.pathname && tvParsed.pathname !== '/') tvPath = tvParsed.pathname + tvParsed.search;
-          } catch (_) {}
-        } else if (window.location.pathname && window.location.pathname.indexOf('/user/sports') === 0) {
-          tvPath = window.location.pathname + (window.location.search || '');
-        }
-        redirectTopToLive(tvPath);
-        return;
-      }
-
-      var sportsCard = el.closest('[class*="SportsCards-module"]');
-      if (sportsCard) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-        var cardLink = el.closest('a[href]') || sportsCard.closest('a[href]') || sportsCard.querySelector('a[href]');
-        var cardPath = '/user/sports/live-matches';
-        if (cardLink) {
-          try {
-            var cardParsed = new URL(cardLink.getAttribute('href') || '', window.location.href);
-            if (cardParsed.pathname && cardParsed.pathname !== '/') cardPath = cardParsed.pathname + cardParsed.search;
-          } catch (_) {}
-        }
-        redirectTopToLive(cardPath);
-        return;
-      }
-
-      var linkEl = el.closest('a[href]');
-      if (linkEl) {
-        var rawHref = linkEl.getAttribute('href') || '';
-        if (rawHref && rawHref !== '#' && rawHref.indexOf('javascript:') !== 0) {
-          try {
-            var linkParsed = new URL(rawHref, window.location.href);
-            if ((linkParsed.origin === window.location.origin || linkParsed.origin === UPSTREAM_SITE) && isLivePath(linkParsed.pathname)) {
-              ev.preventDefault();
-              ev.stopPropagation();
-              if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-              redirectTopToLive(linkParsed.pathname + linkParsed.search);
-            }
-          } catch (_) {}
-        }
-      }
-    }
-
-    document.addEventListener('click', handleLiveClick, true);
     window.addEventListener('scroll', scheduleSync, { passive: true });
     window.addEventListener('resize', scheduleSync, { passive: true });
-    window.addEventListener('popstate', function () {
-      if (isLivePath(window.location.pathname || '')) {
-        redirectTopToLive(window.location.pathname + (window.location.search || ''));
-        return;
-      }
-      syncPositions();
-    });
-    window.addEventListener('hashchange', function () {
-      if (isLivePath(window.location.pathname || '')) {
-        redirectTopToLive(window.location.pathname + (window.location.search || ''));
-        return;
-      }
-      syncPositions();
-    });
+    window.addEventListener('popstate', syncPositions);
+    window.addEventListener('hashchange', syncPositions);
     ['pushState', 'replaceState'].forEach(function (method) {
       var orig = history[method];
       if (typeof orig === 'function') {
         history[method] = function () {
-          var nextUrl = arguments[2];
-          if (typeof nextUrl === 'string' && nextUrl) {
-            try {
-              var parsed = new URL(nextUrl, window.location.href);
-              if (isLivePath(parsed.pathname)) {
-                redirectTopToLive(parsed.pathname + parsed.search);
-                return;
-              }
-            } catch (_) {}
-          }
           var ret = orig.apply(this, arguments);
-          if (isLivePath(window.location.pathname || '')) {
-            redirectTopToLive(window.location.pathname + (window.location.search || ''));
-            return ret;
-          }
           syncPositions();
           scheduleSync();
           return ret;
@@ -693,37 +550,6 @@ export default {
     const targetUrl = new URL(upstreamPath, UPSTREAM_ORIGIN);
     if (targetUrl.origin !== UPSTREAM_ORIGIN) {
       return new Response('Invalid request path', { status: 400 });
-    }
-
-    const secFetchDest = (request.headers.get('sec-fetch-dest') || '').toLowerCase();
-    const secFetchMode = (request.headers.get('sec-fetch-mode') || '').toLowerCase();
-    const acceptHeader = (request.headers.get('accept') || '').toLowerCase();
-    if (
-      !isProxyHome &&
-      !isNextRscOrAction &&
-      (method === 'GET' || method === 'HEAD') &&
-      isLiveUpstreamPath(path) &&
-      (secFetchDest === 'iframe' ||
-        secFetchDest === 'document' ||
-        secFetchMode === 'navigate' ||
-        acceptHeader.includes('text/html'))
-    ) {
-      if (secFetchDest === 'iframe') {
-        return new Response(buildTopRedirectShim(targetUrl.toString()), {
-          status: 200,
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'cache-control': 'no-store, no-cache, must-revalidate',
-          },
-        });
-      }
-      return new Response(null, {
-        status: 302,
-        headers: {
-          location: targetUrl.toString(),
-          'cache-control': 'no-store, no-cache, must-revalidate',
-        },
-      });
     }
 
     const clientIp =
