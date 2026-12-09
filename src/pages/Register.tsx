@@ -31,7 +31,12 @@ const DEFAULT_REGISTER_BANNER = '/assets/aistudio/IMG_20261120_012735.jpg_d4bac8
 
 export default function Register() {
   const navigate = useNavigate();
-  const { addRegistration, verifyReferralCodeOnServer, paymentSettings } = useAppContext();
+  const {
+    addRegistration,
+    verifyReferralCodeOnServer,
+    checkRegistrationCooldownOnServer,
+    paymentSettings
+  } = useAppContext();
   const activeBanner = paymentSettings?.registrationBannerUrl || DEFAULT_REGISTER_BANNER;
 
   const [formData, setFormData] = useState({
@@ -48,6 +53,10 @@ export default function Register() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [mobileError, setMobileError] = useState('');
   const [referralError, setReferralError] = useState('');
+  const [duplicateError, setDuplicateError] = useState<{
+    matchedBy: 'username' | 'password' | 'both';
+    remainingMs: number;
+  } | null>(null);
   const [registeredId, setRegisteredId] = useState('');
   const [lastRegData, setLastRegData] = useState<any>(null);
 
@@ -81,10 +90,38 @@ export default function Register() {
     };
   }, [modalOpen, isVerifying, countdown]);
 
+  // Live 1-second cooldown countdown for duplicate username/password notice
+  useEffect(() => {
+    if (!duplicateError) return;
+    const timer = window.setInterval(() => {
+      setDuplicateError((prev) => {
+        if (!prev) return null;
+        const nextRemaining = prev.remainingMs - 1000;
+        if (nextRemaining <= 0) {
+          return null;
+        }
+        return { ...prev, remainingMs: nextRemaining };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [Boolean(duplicateError)]);
+
+  const formatRemainingTime = (ms: number) => {
+    const totalSec = Math.max(1, Math.ceil(ms / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    if (mins > 0 && secs > 0) return `${mins} মিনিট ${secs} সেকেন্ড`;
+    if (mins > 0) return `${mins} মিনিট`;
+    return `${secs} সেকেন্ড`;
+  };
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
     if (name === 'referralCode' && referralError) {
       setReferralError('');
+    }
+    if ((name === 'username' || name === 'password' || name === 'confirmPassword') && duplicateError) {
+      setDuplicateError(null);
     }
     if (name === 'mobile') {
       const hasInvalidChar = /[^0-9]/.test(value);
@@ -110,6 +147,7 @@ export default function Register() {
     e.preventDefault();
     setMobileError('');
     setReferralError('');
+    setDuplicateError(null);
 
     if (!formData.username.trim()) {
       toast.error('অনুগ্রহ করে ইউজারনেম লিখুন');
@@ -162,6 +200,28 @@ export default function Register() {
     setIsSubmitting(true);
 
     try {
+      // Prevent duplicate registration with same username or password for 5 minutes
+      const cooldownCheck = await checkRegistrationCooldownOnServer(
+        formData.username,
+        formData.password
+      );
+      if (!cooldownCheck.allowed) {
+        const matchedBy = cooldownCheck.matchedBy || 'both';
+        const remainingMs = cooldownCheck.remainingMs || 5 * 60 * 1000;
+        setDuplicateError({ matchedBy, remainingMs });
+        const subjectLabel =
+          matchedBy === 'both'
+            ? 'এই নাম ও পাসওয়ার্ড'
+            : matchedBy === 'username'
+            ? 'এই নাম (ইউজারনেম)'
+            : 'এই পাসওয়ার্ড';
+        toast.error(
+          `${subjectLabel} দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে! অনুগ্রহ করে লগইন করুন অথবা ${formatRemainingTime(remainingMs)} পরে আবার চেষ্টা করুন।`
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
       // Strictly validate referral code against admin-approved codes on server
       const refCheck = await verifyReferralCodeOnServer(formData.referralCode);
       if (!refCheck.valid) {
@@ -365,6 +425,42 @@ export default function Register() {
                 </p>
               )}
             </div>
+
+            {duplicateError && (
+              <div
+                role="alert"
+                className="rounded-lg md:rounded-xl bg-red-50 border-2 border-red-500/70 p-3 md:p-4 text-xs md:text-sm text-red-700 space-y-2.5 shadow-md"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={17} className="shrink-0 text-red-600 mt-0.5" />
+                  <div className="space-y-1 leading-relaxed">
+                    <p className="font-bold text-red-800">
+                      {duplicateError.matchedBy === 'both'
+                        ? 'এই নাম ও পাসওয়ার্ড দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'
+                        : duplicateError.matchedBy === 'username'
+                        ? 'এই নাম (ইউজারনেম) দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'
+                        : 'এই পাসওয়ার্ড দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'}
+                    </p>
+                    <p className="font-semibold text-red-700">
+                      অনুগ্রহ করে লগইন করুন অথবা{' '}
+                      <span className="font-black text-red-900 underline underline-offset-2">
+                        {formatRemainingTime(duplicateError.remainingMs)}
+                      </span>{' '}
+                      (৫ মিনিট) পরে আবার চেষ্টা করুন।
+                    </p>
+                  </div>
+                </div>
+                <div className="pl-6">
+                  <a
+                    href={CONFIG.OFFICIAL_LOGIN_URL}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#111113] hover:bg-black text-[#FFBA15] text-xs font-bold shadow-sm transition-colors"
+                  >
+                    লগইন করুন
+                    <ChevronRight size={14} />
+                  </a>
+                </div>
+              </div>
+            )}
 
             {/* Submit Button */}
             <button 

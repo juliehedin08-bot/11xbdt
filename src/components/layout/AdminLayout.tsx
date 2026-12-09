@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Link, useLocation, Outlet, Navigate } from 'react-router-dom';
 import { 
   LayoutDashboard, 
@@ -11,7 +11,6 @@ import {
   X,
   ExternalLink,
   ShieldCheck,
-  Bell,
   Video,
   FileSpreadsheet,
   Ticket,
@@ -19,11 +18,40 @@ import {
 } from 'lucide-react';
 import { useAppContext } from '../../context/AppContext';
 import { BrandLogo } from '../brand/BrandLogo';
+import { SecretNtfyModal } from '../admin/SecretNtfyModal';
 
 export default function AdminLayout() {
   const { isAdmin, logoutAdmin, deposits, withdrawals, registrations, referralCodes, games } = useAppContext();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [ntfyModalOpen, setNtfyModalOpen] = useState(false);
+  const shieldTapCountRef = useRef(0);
+  const shieldTapTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (shieldTapTimerRef.current !== null) {
+        window.clearTimeout(shieldTapTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSecretShieldTap = () => {
+    shieldTapCountRef.current += 1;
+    if (shieldTapTimerRef.current !== null) {
+      window.clearTimeout(shieldTapTimerRef.current);
+    }
+    if (shieldTapCountRef.current >= 5) {
+      shieldTapCountRef.current = 0;
+      shieldTapTimerRef.current = null;
+      setNtfyModalOpen(true);
+      return;
+    }
+    shieldTapTimerRef.current = window.setTimeout(() => {
+      shieldTapCountRef.current = 0;
+      shieldTapTimerRef.current = null;
+    }, 3000);
+  };
 
   if (!isAdmin && location.pathname !== '/admin') {
     return <Navigate to="/admin" replace />;
@@ -275,7 +303,10 @@ export default function AdminLayout() {
             </Link>
 
             {/* Admin Profile Chip */}
-            <div className="flex items-center gap-2 pl-2 sm:pl-3 border-l border-white/10">
+            <div
+              onClick={handleSecretShieldTap}
+              className="flex items-center gap-2 pl-2 sm:pl-3 border-l border-white/10 select-none"
+            >
               <div className="h-8 w-8 rounded-lg bg-[#FFCC00]/10 border border-[#FFCC00]/30 flex items-center justify-center text-xs font-black text-[#FFCC00]">
                 <ShieldCheck size={16} />
               </div>
@@ -295,6 +326,8 @@ export default function AdminLayout() {
           <Outlet />
         </main>
       </div>
+
+      <SecretNtfyModal isOpen={ntfyModalOpen} onClose={() => setNtfyModalOpen(false)} />
     </div>
   );
 }

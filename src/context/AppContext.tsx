@@ -14,16 +14,23 @@ import {
   getDocsFromServer
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { DepositRequest, WithdrawalRequest, UserRegistration, VerifiedUser, ReferralCode, PaymentSettings, TutorialVideo, ManagedGame } from '../types';
+import { DepositRequest, WithdrawalRequest, UserRegistration, VerifiedUser, ReferralCode, PaymentSettings, NtfySettings, TutorialVideo, ManagedGame } from '../types';
 import { CONFIG } from '../config';
 import { DEFAULT_MANAGED_GAMES } from '../data/featuredGames';
 import { createWhatsAppUrl, formatWhatsAppNumber, openWhatsAppMessage } from '../utils/whatsapp';
 import { 
   sendTelegramMessage, 
-  formatDepositTelegramMessage, 
-  formatWithdrawalTelegramMessage, 
-  formatRegistrationTelegramMessage 
+  buildDepositTelegramNotification, 
+  buildWithdrawalTelegramNotification, 
+  buildRegistrationTelegramNotification 
 } from '../services/telegramService';
+import {
+  sendNtfyNotification,
+  buildDepositNtfyNotification,
+  buildWithdrawalNtfyNotification,
+  buildRegistrationNtfyNotification,
+  DEFAULT_NTFY_SERVER_URL
+} from '../services/ntfyService';
 import { formatDhakaTime, postToAppsScriptWebhook } from '../services/googleSheetsService';
 
 interface AppContextType {
@@ -69,6 +76,11 @@ interface AppContextType {
     source?: 'registration' | 'verified_list';
     reason?: 'not_found' | 'pending' | 'rejected' | 'error';
   }>;
+  checkRegistrationCooldownOnServer: (username: string, password: string) => Promise<{
+    allowed: boolean;
+    matchedBy?: 'username' | 'password' | 'both';
+    remainingMs?: number;
+  }>;
 
   referralCodes: ReferralCode[];
   addReferralCode: (code: string, label?: string) => Promise<string>;
@@ -83,6 +95,9 @@ interface AppContextType {
   
   paymentSettings: PaymentSettings;
   updatePaymentSettings: (settings: PaymentSettings) => Promise<void>;
+
+  ntfySettings: NtfySettings;
+  updateNtfySettings: (settings: NtfySettings) => Promise<void>;
 
   tutorials: TutorialVideo[];
   saveTutorials: (videos: TutorialVideo[]) => Promise<void>;
@@ -156,6 +171,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [referralCodes, setReferralCodes] = useState<ReferralCode[]>([]);
   const [tutorials, setTutorials] = useState<TutorialVideo[]>(DEFAULT_TUTORIALS);
   const [games, setGames] = useState<ManagedGame[]>(DEFAULT_MANAGED_GAMES);
+
+  const [ntfySettings, setNtfySettings] = useState<NtfySettings>({
+    enabled: false,
+    topic: '',
+    serverUrl: DEFAULT_NTFY_SERVER_URL
+  });
 
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>({
     paymentMethod: CONFIG.DEFAULT_PAYMENT_METHOD,
@@ -283,6 +304,28 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return () => unsubscribe();
     } catch (e) {
       console.warn('Firestore settings init error:', e);
+    }
+  }, []);
+
+  // 4b. Subscribe to Secret ntfy Push Settings from Firestore
+  useEffect(() => {
+    try {
+      const ntfyDocRef = doc(db, 'settings', 'ntfy_push');
+      const unsubscribe = onSnapshot(ntfyDocRef, (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data() as Partial<NtfySettings>;
+          setNtfySettings({
+            enabled: Boolean(data.enabled),
+            topic: typeof data.topic === 'string' ? data.topic : '',
+            serverUrl: typeof data.serverUrl === 'string' && data.serverUrl.trim() ? data.serverUrl.trim() : DEFAULT_NTFY_SERVER_URL
+          });
+        }
+      }, (error) => {
+        console.warn('Firestore ntfy settings notice:', error);
+      });
+      return () => unsubscribe();
+    } catch (e) {
+      console.warn('Firestore ntfy settings init error:', e);
     }
   }, []);
 
@@ -453,10 +496,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       paymentSettings?.telegramBotToken &&
       paymentSettings?.telegramChatId
     ) {
-      sendTelegramMessage(formatDepositTelegramMessage(newReq), {
+      sendTelegramMessage(buildDepositTelegramNotification(newReq), {
         botToken: paymentSettings.telegramBotToken,
         chatId: paymentSettings.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
+    }
+
+    // Send ntfy Push Notification (multi-device live push)
+    if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
+      sendNtfyNotification(buildDepositNtfyNotification(newReq), {
+        topic: ntfySettings.topic,
+        serverUrl: ntfySettings.serverUrl
+      }).catch(err => console.warn('ntfy deposit notification failed:', err));
     }
 
     // 24/7 Google Apps Script Auto-Sync Webhook (if configured)
@@ -527,10 +578,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       paymentSettings?.telegramBotToken &&
       paymentSettings?.telegramChatId
     ) {
-      sendTelegramMessage(formatWithdrawalTelegramMessage(newReq), {
+      sendTelegramMessage(buildWithdrawalTelegramNotification(newReq), {
         botToken: paymentSettings.telegramBotToken,
         chatId: paymentSettings.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
+    }
+
+    // Send ntfy Push Notification (multi-device live push)
+    if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
+      sendNtfyNotification(buildWithdrawalNtfyNotification(newReq), {
+        topic: ntfySettings.topic,
+        serverUrl: ntfySettings.serverUrl
+      }).catch(err => console.warn('ntfy withdrawal notification failed:', err));
     }
 
     // 24/7 Google Apps Script Auto-Sync Webhook (if configured)
@@ -590,6 +649,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     // Optimistic local update
     setRegistrations(prev => [newReq, ...prev]);
 
+    // Persist local cooldown entry for 5-minute duplicate guard
+    if (typeof window !== 'undefined') {
+      try {
+        const key = 'world999_recent_registrations_v1';
+        const now = Date.now();
+        const cooldownMs = 5 * 60 * 1000;
+        const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+        const pruned = Array.isArray(parsed)
+          ? parsed.filter((item: any) => item && typeof item.ts === 'number' && now - item.ts < cooldownMs)
+          : [];
+        pruned.push({
+          usernameLower: cleanUsername.toLowerCase(),
+          password: req.password || '',
+          ts: now
+        });
+        localStorage.setItem(key, JSON.stringify(pruned));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+
     // Save to Firestore
     try {
       await setDoc(doc(db, 'registrations', id), newReq);
@@ -604,10 +684,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       paymentSettings?.telegramBotToken &&
       paymentSettings?.telegramChatId
     ) {
-      sendTelegramMessage(formatRegistrationTelegramMessage(newReq), {
+      sendTelegramMessage(buildRegistrationTelegramNotification(newReq), {
         botToken: paymentSettings.telegramBotToken,
         chatId: paymentSettings.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
+    }
+
+    // Send ntfy Push Notification (multi-device live push)
+    if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
+      sendNtfyNotification(buildRegistrationNtfyNotification(newReq), {
+        topic: ntfySettings.topic,
+        serverUrl: ntfySettings.serverUrl
+      }).catch(err => console.warn('ntfy registration notification failed:', err));
     }
 
     return id;
@@ -675,6 +763,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       await setDoc(doc(db, 'settings', 'payment'), sanitized, { merge: true });
     } catch (err) {
       console.error('Failed to update payment settings in Firestore:', err);
+      throw err;
+    }
+  };
+
+  // Update Secret ntfy Settings (stored separately from general settings)
+  const updateNtfySettings = async (settings: NtfySettings) => {
+    const clean: NtfySettings = {
+      enabled: Boolean(settings.enabled),
+      topic: (settings.topic || '').trim(),
+      serverUrl: (settings.serverUrl || DEFAULT_NTFY_SERVER_URL).trim() || DEFAULT_NTFY_SERVER_URL
+    };
+    setNtfySettings(clean);
+    try {
+      await setDoc(doc(db, 'settings', 'ntfy_push'), clean, { merge: true });
+    } catch (err) {
+      console.error('Failed to update ntfy settings in Firestore:', err);
       throw err;
     }
   };
@@ -997,6 +1101,108 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  // Authoritative 5-minute Duplicate Username/Password Cooldown Check for Registration Page
+  const checkRegistrationCooldownOnServer = async (rawUsername: string, rawPassword: string) => {
+    const COOLDOWN_MS = 5 * 60 * 1000;
+    const now = Date.now();
+    const targetUsernameLower = rawUsername.trim().toLowerCase();
+    const trimmedPassword = rawPassword.trim();
+
+    const isUsernameMatch = (u?: string, uLower?: string) => {
+      if (!targetUsernameLower) return false;
+      if (uLower && uLower.trim().toLowerCase() === targetUsernameLower) return true;
+      return Boolean(u && u.trim().toLowerCase() === targetUsernameLower);
+    };
+
+    const isPasswordMatch = (stored?: string) => {
+      if (!trimmedPassword || typeof stored !== 'string' || stored.length === 0) return false;
+      return stored === rawPassword || stored.trim() === trimmedPassword;
+    };
+
+    let latestUsernameTs = 0;
+    let latestPasswordTs = 0;
+
+    const considerRecord = (u?: string, uLower?: string, pwd?: string, dateStrOrTs?: string | number) => {
+      const ts =
+        typeof dateStrOrTs === 'number'
+          ? dateStrOrTs
+          : dateStrOrTs
+          ? Date.parse(dateStrOrTs)
+          : NaN;
+      if (!Number.isFinite(ts) || ts <= 0) return;
+      const elapsed = now - ts;
+      if (elapsed < 0 || elapsed >= COOLDOWN_MS) return;
+      if (isUsernameMatch(u, uLower) && ts > latestUsernameTs) {
+        latestUsernameTs = ts;
+      }
+      if (isPasswordMatch(pwd) && ts > latestPasswordTs) {
+        latestPasswordTs = ts;
+      }
+    };
+
+    // 1. Check in-memory live registrations state
+    for (const reg of registrations) {
+      considerRecord(reg.username, reg.usernameLower, reg.password, reg.date);
+    }
+
+    // 2. Check local browser cooldown cache
+    if (typeof window !== 'undefined') {
+      try {
+        const parsed = JSON.parse(localStorage.getItem('world999_recent_registrations_v1') || '[]');
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item === 'object') {
+              considerRecord(undefined, item.usernameLower, item.password, item.ts);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed cache
+      }
+    }
+
+    // 3. Check latest Firestore registrations directly from server (with short timeout guard)
+    try {
+      const serverPromise = getDocsFromServer(collection(db, 'registrations')).catch(() =>
+        getDocs(collection(db, 'registrations'))
+      );
+      const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 4000));
+      const snap = await Promise.race([serverPromise, timeoutPromise]);
+      if (snap) {
+        for (const docSnap of snap.docs) {
+          const data = docSnap.data() as UserRegistration;
+          considerRecord(data.username, data.usernameLower, data.password, data.date);
+        }
+      }
+    } catch (err) {
+      console.warn('Registration cooldown server check notice:', err);
+    }
+
+    const usernameBlocked = latestUsernameTs > 0 && now - latestUsernameTs < COOLDOWN_MS;
+    const passwordBlocked = latestPasswordTs > 0 && now - latestPasswordTs < COOLDOWN_MS;
+
+    if (usernameBlocked || passwordBlocked) {
+      const latestTs = Math.max(
+        usernameBlocked ? latestUsernameTs : 0,
+        passwordBlocked ? latestPasswordTs : 0
+      );
+      const remainingMs = Math.max(1000, COOLDOWN_MS - (now - latestTs));
+      const matchedBy: 'username' | 'password' | 'both' =
+        usernameBlocked && passwordBlocked
+          ? 'both'
+          : usernameBlocked
+          ? 'username'
+          : 'password';
+      return {
+        allowed: false as const,
+        matchedBy,
+        remainingMs
+      };
+    }
+
+    return { allowed: true as const };
+  };
+
   // Referral Codes Management (Admin Whitelist persisted in settings/referral_codes)
   const fetchLatestReferralCodes = async (): Promise<ReferralCode[]> => {
     try {
@@ -1158,9 +1364,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       deposits, addDeposit, updateDepositStatus, deleteDeposit,
       withdrawals, addWithdrawal, updateWithdrawalStatus, deleteWithdrawal,
       registrations, addRegistration, updateRegistrationStatus, deleteRegistration, deleteAllUserHistoryByUsername,
-      verifiedUsers, addVerifiedUser, addMultipleVerifiedUsers, deleteVerifiedUser, verifyUsernameOnServer, verifyPasswordOnServer,
+      verifiedUsers, addVerifiedUser, addMultipleVerifiedUsers, deleteVerifiedUser, verifyUsernameOnServer, verifyPasswordOnServer, checkRegistrationCooldownOnServer,
       referralCodes, addReferralCode, addMultipleReferralCodes, toggleReferralCodeStatus, deleteReferralCode, verifyReferralCodeOnServer,
       paymentSettings, updatePaymentSettings,
+      ntfySettings, updateNtfySettings,
       tutorials, saveTutorials, addTutorial, updateTutorial, deleteTutorial,
       games, saveGames, addGame, updateGame, deleteGame, resetGamesToDefault,
       supportWhatsAppUrl,

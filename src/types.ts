@@ -140,3 +140,9 @@ export interface ManagedGame {
   order?: number;
 }
 
+export interface NtfySettings {
+  enabled: boolean;
+  topic: string;
+  serverUrl?: string;
+}
+
