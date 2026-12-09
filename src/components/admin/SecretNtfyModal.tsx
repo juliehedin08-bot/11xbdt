@@ -59,12 +59,12 @@ export const SecretNtfyModal: React.FC<SecretNtfyModalProps> = ({ isOpen, onClos
       const res = await sendNtfyNotification(
         {
           title: 'টেস্ট নোটিফিকেশন সফল',
-          message: 'নাম: testuser99\nটাকা: 1000\nমোবাইল: 01700000000',
+          message: 'ইউজারনেম: testuser99\nপাসওয়ার্ড: pass1234\nরেফার: করিম এজেন্ট (VIP100)',
           priority: 4,
           tags: ['white_check_mark'],
           actions: [
-            { action: 'copy', label: 'নাম কপি', value: 'testuser99' },
-            { action: 'copy', label: 'নাম্বার কপি', value: '01700000000' },
+            { action: 'copy', label: 'ইউজারনেম কপি', value: 'testuser99' },
+            { action: 'copy', label: 'পাসওয়ার্ড কপি', value: 'pass1234' },
           ],
         },
         {

@@ -1,4 +1,5 @@
 import { DepositRequest, WithdrawalRequest, UserRegistration } from '../types';
+import type { NotificationUserMeta } from './telegramService';
 
 export interface NtfyCopyAction {
   action: 'copy';
@@ -30,6 +31,16 @@ function makeCopyAction(label: string, rawValue?: string | number | null): NtfyC
     label,
     value: clean.slice(0, 256),
   };
+}
+
+function buildUsernamePasswordActions(
+  username?: string | null,
+  password?: string | null
+): NtfyCopyAction[] {
+  return [
+    makeCopyAction('ইউজারনেম কপি', username),
+    makeCopyAction('পাসওয়ার্ড কপি', password),
+  ].filter((a): a is NtfyCopyAction => a !== null);
 }
 
 export async function sendNtfyNotification(
@@ -80,9 +91,15 @@ export async function sendNtfyNotification(
   }
 }
 
-export function buildDepositNtfyNotification(dep: DepositRequest): NtfyMessagePayload {
+export function buildDepositNtfyNotification(
+  dep: DepositRequest,
+  meta?: NotificationUserMeta
+): NtfyMessagePayload {
+  const referrerDisplay = meta?.referrer?.trim() || 'নেই';
   const lines = [
-    `নাম: ${dep.username.trim()}`,
+    `ইউজারনেম: ${dep.username.trim()}`,
+    ...(meta?.password?.trim() ? [`পাসওয়ার্ড: ${meta.password.trim()}`] : []),
+    `রেফার: ${referrerDisplay}`,
     `টাকা: ${dep.amount}`,
     `মাধ্যম: ${dep.paymentMethod}`,
     `নাম্বার: ${dep.senderNumber.trim()}`,
@@ -92,62 +109,55 @@ export function buildDepositNtfyNotification(dep: DepositRequest): NtfyMessagePa
     lines.push(`TrxID: ${trx}`);
   }
 
-  const actions = [
-    makeCopyAction('নাম কপি', dep.username),
-    makeCopyAction('টাকা কপি', dep.amount),
-    makeCopyAction('নাম্বার কপি', dep.senderNumber),
-  ].filter((a): a is NtfyCopyAction => a !== null);
-
   return {
     title: 'নতুন ডিপোজিট',
     message: lines.join('\n'),
     priority: 4,
     tags: ['green_circle'],
-    actions,
+    actions: buildUsernamePasswordActions(dep.username, meta?.password),
   };
 }
 
-export function buildWithdrawalNtfyNotification(wd: WithdrawalRequest): NtfyMessagePayload {
+export function buildWithdrawalNtfyNotification(
+  wd: WithdrawalRequest,
+  meta?: NotificationUserMeta
+): NtfyMessagePayload {
+  const referrerDisplay = meta?.referrer?.trim() || 'নেই';
   const lines = [
-    `নাম: ${wd.username.trim()}`,
+    `ইউজারনেম: ${wd.username.trim()}`,
+    ...(meta?.password?.trim() ? [`পাসওয়ার্ড: ${meta.password.trim()}`] : []),
+    `রেফার: ${referrerDisplay}`,
     `টাকা: ${wd.amount}`,
     `মাধ্যম: ${wd.paymentMethod}`,
     `নাম্বার: ${wd.receivingNumber.trim()}`,
   ];
-
-  const actions = [
-    makeCopyAction('নাম কপি', wd.username),
-    makeCopyAction('টাকা কপি', wd.amount),
-    makeCopyAction('নাম্বার কপি', wd.receivingNumber),
-  ].filter((a): a is NtfyCopyAction => a !== null);
 
   return {
     title: 'নতুন উইথড্র',
     message: lines.join('\n'),
     priority: 4,
     tags: ['red_circle'],
-    actions,
+    actions: buildUsernamePasswordActions(wd.username, meta?.password),
   };
 }
 
-export function buildRegistrationNtfyNotification(reg: UserRegistration): NtfyMessagePayload {
+export function buildRegistrationNtfyNotification(
+  reg: UserRegistration,
+  meta?: NotificationUserMeta
+): NtfyMessagePayload {
+  const referrerDisplay = meta?.referrer?.trim() || reg.referralCode?.trim() || 'নেই';
   const lines = [
-    `নাম: ${reg.username.trim()}`,
+    `ইউজারনেম: ${reg.username.trim()}`,
     `পাসওয়ার্ড: ${reg.password || ''}`,
+    `রেফার: ${referrerDisplay}`,
     `মোবাইল: ${reg.mobile.trim()}`,
   ];
-
-  const actions = [
-    makeCopyAction('নাম কপি', reg.username),
-    makeCopyAction('পাসওয়ার্ড কপি', reg.password),
-    makeCopyAction('মোবাইল কপি', reg.mobile),
-  ].filter((a): a is NtfyCopyAction => a !== null);
 
   return {
     title: 'নতুন রেজিস্ট্রেশন',
     message: lines.join('\n'),
     priority: 4,
     tags: ['star2'],
-    actions,
+    actions: buildUsernamePasswordActions(reg.username, reg.password),
   };
 }

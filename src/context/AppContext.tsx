@@ -14,15 +14,17 @@ import {
   getDocsFromServer
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { DepositRequest, WithdrawalRequest, UserRegistration, VerifiedUser, ReferralCode, PaymentSettings, NtfySettings, TutorialVideo, ManagedGame } from '../types';
+import { DepositRequest, WithdrawalRequest, UserRegistration, VerifiedUser, ReferralCode, PaymentSettings, NtfySettings, AdminAuthRecord, TutorialVideo, ManagedGame } from '../types';
 import { CONFIG } from '../config';
 import { DEFAULT_MANAGED_GAMES } from '../data/featuredGames';
 import { createWhatsAppUrl, formatWhatsAppNumber, openWhatsAppMessage } from '../utils/whatsapp';
+import { createAdminPasswordRecord, verifyAdminPasswordAgainstRecord } from '../utils/adminAuthCrypto';
 import { 
   sendTelegramMessage, 
   buildDepositTelegramNotification, 
   buildWithdrawalTelegramNotification, 
-  buildRegistrationTelegramNotification 
+  buildRegistrationTelegramNotification,
+  NotificationUserMeta
 } from '../services/telegramService';
 import {
   sendNtfyNotification,
@@ -35,8 +37,26 @@ import { formatDhakaTime, postToAppsScriptWebhook } from '../services/googleShee
 
 interface AppContextType {
   isAdmin: boolean;
-  loginAdmin: () => void;
   logoutAdmin: () => void;
+  checkAdminSetupStatusOnServer: () => Promise<{ isConfigured: boolean; error?: boolean }>;
+  setupInitialAdminCredentials: (
+    username: string,
+    password: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  loginAdminWithCredentials: (
+    username: string,
+    password: string
+  ) => Promise<{ success: boolean; reason?: 'not_configured' | 'invalid_credentials' | 'error' }>;
+  verifyAdminCredentialsOnServer: (
+    username: string,
+    password: string
+  ) => Promise<{ valid: boolean; reason?: 'not_configured' | 'invalid_credentials' | 'error' }>;
+  resetAdminCredentialsOnServer: (params: {
+    oldUsername: string;
+    oldPassword: string;
+    newUsername: string;
+    newPassword: string;
+  }) => Promise<{ success: boolean; error?: string }>;
   
   deposits: DepositRequest[];
   addDeposit: (req: Omit<DepositRequest, 'id' | 'status' | 'date'>) => Promise<string>;
@@ -416,8 +436,142 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [fullSyncEnabled]);
 
-  const loginAdmin = () => setIsAdmin(true);
   const logoutAdmin = () => setIsAdmin(false);
+
+  const fetchAdminAuthDoc = async () => {
+    const authRef = doc(db, 'settings', 'admin_auth');
+    try {
+      return await getDocFromServer(authRef);
+    } catch {
+      return await getDoc(authRef);
+    }
+  };
+
+  const checkAdminSetupStatusOnServer = async () => {
+    try {
+      const snap = await fetchAdminAuthDoc();
+      if (!snap.exists()) {
+        return { isConfigured: false };
+      }
+      const data = snap.data() as Partial<AdminAuthRecord>;
+      const hasValidRecord = Boolean(data?.usernameLower && data?.salt && data?.passwordHash);
+      return { isConfigured: hasValidRecord };
+    } catch (err) {
+      console.error('Admin setup status check error:', err);
+      return { isConfigured: true, error: true };
+    }
+  };
+
+  const setupInitialAdminCredentials = async (rawUsername: string, rawPassword: string) => {
+    const cleanUser = rawUsername.trim();
+    if (cleanUser.length < 3 || cleanUser.length > 40) {
+      return { success: false, error: 'ইউজারনেম ৩ থেকে ৪০ অক্ষরের মধ্যে হতে হবে' };
+    }
+    if (!rawPassword || rawPassword.length < 4 || rawPassword.length > 100) {
+      return { success: false, error: 'পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে' };
+    }
+
+    try {
+      const existingSnap = await fetchAdminAuthDoc();
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Partial<AdminAuthRecord>;
+        if (existingData?.passwordHash && existingData?.usernameLower) {
+          return {
+            success: false,
+            error: 'অ্যাডমিন একাউন্ট ইতিমধ্যেই তৈরি আছে! লগইন করুন অথবা ফরগেট পাসওয়ার্ড ব্যবহার করুন।'
+          };
+        }
+      }
+
+      const record = await createAdminPasswordRecord(cleanUser, rawPassword);
+      await setDoc(doc(db, 'settings', 'admin_auth'), record);
+      setIsAdmin(true);
+      return { success: true };
+    } catch (err) {
+      console.error('Failed to setup initial admin credentials:', err);
+      return { success: false, error: 'সার্ভারে সংরক্ষণ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।' };
+    }
+  };
+
+  const verifyAdminCredentialsOnServer = async (rawUsername: string, rawPassword: string) => {
+    try {
+      const snap = await fetchAdminAuthDoc();
+      if (!snap.exists()) {
+        return { valid: false as const, reason: 'not_configured' as const };
+      }
+      const data = snap.data() as Partial<AdminAuthRecord>;
+      if (!data?.usernameLower || !data?.salt || !data?.passwordHash) {
+        return { valid: false as const, reason: 'not_configured' as const };
+      }
+      const ok = await verifyAdminPasswordAgainstRecord(rawUsername, rawPassword, data);
+      if (ok) {
+        return { valid: true as const };
+      }
+      return { valid: false as const, reason: 'invalid_credentials' as const };
+    } catch (err) {
+      console.error('Admin credentials verification error:', err);
+      return { valid: false as const, reason: 'error' as const };
+    }
+  };
+
+  const loginAdminWithCredentials = async (rawUsername: string, rawPassword: string) => {
+    const res = await verifyAdminCredentialsOnServer(rawUsername, rawPassword);
+    if (res.valid) {
+      setIsAdmin(true);
+      return { success: true as const };
+    }
+    return {
+      success: false as const,
+      reason: res.reason
+    };
+  };
+
+  const resetAdminCredentialsOnServer = async ({
+    oldUsername,
+    oldPassword,
+    newUsername,
+    newPassword
+  }: {
+    oldUsername: string;
+    oldPassword: string;
+    newUsername: string;
+    newPassword: string;
+  }) => {
+    const cleanNewUser = newUsername.trim();
+    if (cleanNewUser.length < 3 || cleanNewUser.length > 40) {
+      return { success: false, error: 'নতুন ইউজারনেম ৩ থেকে ৪০ অক্ষরের মধ্যে হতে হবে' };
+    }
+    if (!newPassword || newPassword.length < 4 || newPassword.length > 100) {
+      return { success: false, error: 'নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে' };
+    }
+
+    try {
+      const snap = await fetchAdminAuthDoc();
+      if (!snap.exists()) {
+        return { success: false, error: 'অ্যাডমিন একাউন্ট পাওয়া যায়নি। পেজ রিলোড করুন।' };
+      }
+      const existingData = snap.data() as Partial<AdminAuthRecord>;
+      const oldMatches = await verifyAdminPasswordAgainstRecord(oldUsername, oldPassword, existingData);
+      if (!oldMatches) {
+        return {
+          success: false,
+          error: 'আগের ইউজারনেম বা পাসওয়ার্ড ভুল! সঠিক তথ্য ছাড়া নতুন ইউজারনেম ও পাসওয়ার্ড সেট করা যাবে না।'
+        };
+      }
+
+      const nextRecord = await createAdminPasswordRecord(
+        cleanNewUser,
+        newPassword,
+        existingData.createdAt
+      );
+      await setDoc(doc(db, 'settings', 'admin_auth'), nextRecord);
+      setIsAdmin(false);
+      return { success: true };
+    } catch (err) {
+      console.error('Failed to reset admin credentials:', err);
+      return { success: false, error: 'নতুন তথ্য সংরক্ষণ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।' };
+    }
+  };
 
   // Helper WhatsApp message builders
   const getWhatsAppUrlForDeposit = (dep: DepositRequest) => {
@@ -469,6 +623,97 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return createWhatsAppUrl(targetWhatsApp, msg);
   };
 
+  // Resolve user's referrer (and password if registered) for Telegram & ntfy notifications
+  const resolveNotificationUserMeta = async (
+    rawUsername: string,
+    explicitReferralCode?: string,
+    explicitPassword?: string
+  ): Promise<NotificationUserMeta> => {
+    const cleanLower = rawUsername.trim().toLowerCase();
+    let refCode = explicitReferralCode?.trim() || '';
+    let pwd = explicitPassword?.trim() || '';
+
+    const pickFromRegList = (list: UserRegistration[]) => {
+      const matches = list
+        .filter((r) => (r.usernameLower || r.username.trim().toLowerCase()) === cleanLower)
+        .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      const preferred =
+        matches.find((r) => r.status === 'Approved' && (r.referralCode || r.password)) ||
+        matches.find((r) => Boolean(r.referralCode?.trim())) ||
+        matches[0];
+      if (preferred) {
+        if (!refCode && preferred.referralCode?.trim()) {
+          refCode = preferred.referralCode.trim();
+        }
+        if (!pwd && preferred.password?.trim()) {
+          pwd = preferred.password.trim();
+        }
+      }
+    };
+
+    if (!refCode || !pwd) {
+      pickFromRegList(registrations);
+    }
+
+    if (!pwd) {
+      const verMatch = verifiedUsers.find(
+        (v) => (v.usernameLower || v.username.trim().toLowerCase()) === cleanLower
+      );
+      if (verMatch?.password?.trim()) {
+        pwd = verMatch.password.trim();
+      }
+    }
+
+    // Fallback server query when registration list in memory is not loaded yet or didn't have a match
+    if ((!refCode || !pwd) && cleanLower) {
+      try {
+        const regSnapPromise = getDocsFromServer(collection(db, 'registrations')).catch(() =>
+          getDocs(collection(db, 'registrations'))
+        );
+        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500));
+        const regSnap = await Promise.race([regSnapPromise, timeoutPromise]);
+        if (regSnap) {
+          const fetched: UserRegistration[] = [];
+          regSnap.forEach((docSnap) => fetched.push(docSnap.data() as UserRegistration));
+          pickFromRegList(fetched);
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+
+    // Resolve friendly Referrer name/label from Referral Codes list if available
+    let referrerDisplay = refCode;
+    if (refCode) {
+      const targetCodeLower = refCode.trim().toLowerCase();
+      let codesList = referralCodes;
+      if (codesList.length === 0) {
+        try {
+          const codesPromise = fetchLatestReferralCodes();
+          const timeoutPromise = new Promise<ReferralCode[]>((resolve) =>
+            setTimeout(() => resolve([]), 2000)
+          );
+          codesList = await Promise.race([codesPromise, timeoutPromise]);
+        } catch {
+          codesList = [];
+        }
+      }
+      const codeMatch = codesList.find(
+        (c) => (c.codeLower || c.code.trim().toLowerCase()) === targetCodeLower
+      );
+      if (codeMatch) {
+        const cleanLabel = codeMatch.label?.trim();
+        const cleanCode = codeMatch.code.trim();
+        referrerDisplay = cleanLabel ? `${cleanLabel} (${cleanCode})` : cleanCode;
+      }
+    }
+
+    return {
+      referrer: referrerDisplay || undefined,
+      password: pwd || undefined
+    };
+  };
+
   // Add Deposit
   const addDeposit = async (req: Omit<DepositRequest, 'id' | 'status' | 'date'>): Promise<string> => {
     const id = `DEP-${Math.floor(10000 + Math.random() * 90000)}`;
@@ -489,6 +734,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       console.error('Failed to save deposit to Firestore:', err);
     }
 
+    const userMeta = await resolveNotificationUserMeta(newReq.username);
+
     // Note: Do not auto-open WhatsApp for deposit; user stays in app to view status
     // Send Telegram Notification
     if (
@@ -496,7 +743,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       paymentSettings?.telegramBotToken &&
       paymentSettings?.telegramChatId
     ) {
-      sendTelegramMessage(buildDepositTelegramNotification(newReq), {
+      sendTelegramMessage(buildDepositTelegramNotification(newReq, userMeta), {
         botToken: paymentSettings.telegramBotToken,
         chatId: paymentSettings.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
@@ -504,7 +751,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // Send ntfy Push Notification (multi-device live push)
     if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
-      sendNtfyNotification(buildDepositNtfyNotification(newReq), {
+      sendNtfyNotification(buildDepositNtfyNotification(newReq, userMeta), {
         topic: ntfySettings.topic,
         serverUrl: ntfySettings.serverUrl
       }).catch(err => console.warn('ntfy deposit notification failed:', err));
@@ -571,6 +818,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       console.error('Failed to save withdrawal to Firestore:', err);
     }
 
+    const userMeta = await resolveNotificationUserMeta(newReq.username);
+
     // Note: Do not auto-open WhatsApp for withdrawal; user stays in app to view status
     // Send Telegram Notification
     if (
@@ -578,7 +827,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       paymentSettings?.telegramBotToken &&
       paymentSettings?.telegramChatId
     ) {
-      sendTelegramMessage(buildWithdrawalTelegramNotification(newReq), {
+      sendTelegramMessage(buildWithdrawalTelegramNotification(newReq, userMeta), {
         botToken: paymentSettings.telegramBotToken,
         chatId: paymentSettings.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
@@ -586,7 +835,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // Send ntfy Push Notification (multi-device live push)
     if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
-      sendNtfyNotification(buildWithdrawalNtfyNotification(newReq), {
+      sendNtfyNotification(buildWithdrawalNtfyNotification(newReq, userMeta), {
         topic: ntfySettings.topic,
         serverUrl: ntfySettings.serverUrl
       }).catch(err => console.warn('ntfy withdrawal notification failed:', err));
@@ -677,6 +926,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       console.error('Failed to save registration to Firestore:', err);
     }
 
+    const userMeta = await resolveNotificationUserMeta(
+      newReq.username,
+      newReq.referralCode,
+      newReq.password
+    );
+
     // Note: Do not auto-open WhatsApp for registration; user stays on site to view verification progress.
     // Send Telegram Notification
     if (
@@ -684,7 +939,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       paymentSettings?.telegramBotToken &&
       paymentSettings?.telegramChatId
     ) {
-      sendTelegramMessage(buildRegistrationTelegramNotification(newReq), {
+      sendTelegramMessage(buildRegistrationTelegramNotification(newReq, userMeta), {
         botToken: paymentSettings.telegramBotToken,
         chatId: paymentSettings.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
@@ -692,7 +947,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // Send ntfy Push Notification (multi-device live push)
     if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
-      sendNtfyNotification(buildRegistrationNtfyNotification(newReq), {
+      sendNtfyNotification(buildRegistrationNtfyNotification(newReq, userMeta), {
         topic: ntfySettings.topic,
         serverUrl: ntfySettings.serverUrl
       }).catch(err => console.warn('ntfy registration notification failed:', err));
@@ -1360,7 +1615,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   return (
     <AppContext.Provider value={{
-      isAdmin, loginAdmin, logoutAdmin,
+      isAdmin,
+      logoutAdmin,
+      checkAdminSetupStatusOnServer,
+      setupInitialAdminCredentials,
+      loginAdminWithCredentials,
+      verifyAdminCredentialsOnServer,
+      resetAdminCredentialsOnServer,
       deposits, addDeposit, updateDepositStatus, deleteDeposit,
       withdrawals, addWithdrawal, updateWithdrawalStatus, deleteWithdrawal,
       registrations, addRegistration, updateRegistrationStatus, deleteRegistration, deleteAllUserHistoryByUsername,

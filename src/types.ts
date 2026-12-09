@@ -146,3 +146,14 @@ export interface NtfySettings {
   serverUrl?: string;
 }
 
+export interface AdminAuthRecord {
+  username: string;
+  usernameLower: string;
+  salt: string;
+  passwordHash: string;
+  algorithm: 'PBKDF2-SHA256';
+  iterations: number;
+  createdAt: string;
+  updatedAt: string;
+}
+

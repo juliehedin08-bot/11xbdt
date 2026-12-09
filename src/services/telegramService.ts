@@ -16,6 +16,11 @@ export interface TelegramMessagePayload {
   reply_markup?: TelegramReplyMarkup;
 }
 
+export interface NotificationUserMeta {
+  referrer?: string;
+  password?: string;
+}
+
 interface TelegramSendResult {
   success: boolean;
   message?: string;
@@ -39,11 +44,16 @@ function makeCopyBtn(label: string, rawValue?: string | number | null): Telegram
   };
 }
 
-function buildInlineKeyboard(rows: Array<Array<TelegramInlineButton | null>>): TelegramReplyMarkup | undefined {
-  const inline_keyboard = rows
-    .map((row) => row.filter((btn): btn is TelegramInlineButton => btn !== null))
-    .filter((row) => row.length > 0);
-  return inline_keyboard.length > 0 ? { inline_keyboard } : undefined;
+function buildUsernamePasswordKeyboard(
+  username?: string | null,
+  password?: string | null
+): TelegramReplyMarkup | undefined {
+  const buttons = [
+    makeCopyBtn('📋 ইউজারনেম কপি', username),
+    makeCopyBtn('📋 পাসওয়ার্ড কপি', password),
+  ].filter((btn): btn is TelegramInlineButton => btn !== null);
+
+  return buttons.length > 0 ? { inline_keyboard: [buttons] } : undefined;
 }
 
 /**
@@ -99,83 +109,88 @@ export async function sendTelegramMessage(
   }
 }
 
-export function formatDepositTelegramMessage(dep: DepositRequest): string {
+export function formatDepositTelegramMessage(
+  dep: DepositRequest,
+  meta?: NotificationUserMeta
+): string {
+  const referrerDisplay = meta?.referrer?.trim() || 'নেই';
   const lines = [
     `🟢 <b>নতুন ডিপোজিট</b>`,
-    `নাম: <code>${escapeHtml(dep.username.trim())}</code>`,
-    `টাকা: <code>${escapeHtml(dep.amount)}</code>`,
-    `মাধ্যম: ${escapeHtml(dep.paymentMethod)}`,
-    `নাম্বার: <code>${escapeHtml(dep.senderNumber.trim())}</code>`,
+    `ইউজারনেম: <code>${escapeHtml(dep.username.trim())}</code>`,
   ];
+  if (meta?.password?.trim()) {
+    lines.push(`পাসওয়ার্ড: <code>${escapeHtml(meta.password.trim())}</code>`);
+  }
+  lines.push(`রেফার: ${escapeHtml(referrerDisplay)}`);
+  lines.push(`টাকা: ${escapeHtml(dep.amount)}`);
+  lines.push(`মাধ্যম: ${escapeHtml(dep.paymentMethod)}`);
+  lines.push(`নাম্বার: ${escapeHtml(dep.senderNumber.trim())}`);
   const trx = dep.transactionId?.trim();
   if (trx && trx.toUpperCase() !== 'N/A') {
-    lines.push(`TrxID: <code>${escapeHtml(trx)}</code>`);
+    lines.push(`TrxID: ${escapeHtml(trx)}`);
   }
   return lines.join('\n');
 }
 
-export function buildDepositTelegramNotification(dep: DepositRequest): TelegramMessagePayload {
-  const trx = dep.transactionId?.trim();
+export function buildDepositTelegramNotification(
+  dep: DepositRequest,
+  meta?: NotificationUserMeta
+): TelegramMessagePayload {
   return {
-    text: formatDepositTelegramMessage(dep),
-    reply_markup: buildInlineKeyboard([
-      [
-        makeCopyBtn('📋 নাম কপি', dep.username),
-        makeCopyBtn('📋 টাকা কপি', dep.amount),
-      ],
-      [
-        makeCopyBtn('📋 নাম্বার কপি', dep.senderNumber),
-        trx && trx.toUpperCase() !== 'N/A' ? makeCopyBtn('📋 TrxID কপি', trx) : null,
-      ],
-    ]),
+    text: formatDepositTelegramMessage(dep, meta),
+    reply_markup: buildUsernamePasswordKeyboard(dep.username, meta?.password),
   };
 }
 
-export function formatWithdrawalTelegramMessage(wd: WithdrawalRequest): string {
-  return [
+export function formatWithdrawalTelegramMessage(
+  wd: WithdrawalRequest,
+  meta?: NotificationUserMeta
+): string {
+  const referrerDisplay = meta?.referrer?.trim() || 'নেই';
+  const lines = [
     `🔴 <b>নতুন উইথড্র</b>`,
-    `নাম: <code>${escapeHtml(wd.username.trim())}</code>`,
-    `টাকা: <code>${escapeHtml(wd.amount)}</code>`,
-    `মাধ্যম: ${escapeHtml(wd.paymentMethod)}`,
-    `নাম্বার: <code>${escapeHtml(wd.receivingNumber.trim())}</code>`,
-  ].join('\n');
+    `ইউজারনেম: <code>${escapeHtml(wd.username.trim())}</code>`,
+  ];
+  if (meta?.password?.trim()) {
+    lines.push(`পাসওয়ার্ড: <code>${escapeHtml(meta.password.trim())}</code>`);
+  }
+  lines.push(`রেফার: ${escapeHtml(referrerDisplay)}`);
+  lines.push(`টাকা: ${escapeHtml(wd.amount)}`);
+  lines.push(`মাধ্যম: ${escapeHtml(wd.paymentMethod)}`);
+  lines.push(`নাম্বার: ${escapeHtml(wd.receivingNumber.trim())}`);
+  return lines.join('\n');
 }
 
-export function buildWithdrawalTelegramNotification(wd: WithdrawalRequest): TelegramMessagePayload {
+export function buildWithdrawalTelegramNotification(
+  wd: WithdrawalRequest,
+  meta?: NotificationUserMeta
+): TelegramMessagePayload {
   return {
-    text: formatWithdrawalTelegramMessage(wd),
-    reply_markup: buildInlineKeyboard([
-      [
-        makeCopyBtn('📋 নাম কপি', wd.username),
-        makeCopyBtn('📋 টাকা কপি', wd.amount),
-      ],
-      [
-        makeCopyBtn('📋 নাম্বার কপি', wd.receivingNumber),
-      ],
-    ]),
+    text: formatWithdrawalTelegramMessage(wd, meta),
+    reply_markup: buildUsernamePasswordKeyboard(wd.username, meta?.password),
   };
 }
 
-export function formatRegistrationTelegramMessage(reg: UserRegistration): string {
+export function formatRegistrationTelegramMessage(
+  reg: UserRegistration,
+  meta?: NotificationUserMeta
+): string {
+  const referrerDisplay = meta?.referrer?.trim() || reg.referralCode?.trim() || 'নেই';
   return [
     `🌟 <b>নতুন রেজিস্ট্রেশন</b>`,
-    `নাম: <code>${escapeHtml(reg.username.trim())}</code>`,
+    `ইউজারনেম: <code>${escapeHtml(reg.username.trim())}</code>`,
     `পাসওয়ার্ড: <code>${escapeHtml(reg.password || '')}</code>`,
-    `মোবাইল: <code>${escapeHtml(reg.mobile.trim())}</code>`,
+    `রেফার: ${escapeHtml(referrerDisplay)}`,
+    `মোবাইল: ${escapeHtml(reg.mobile.trim())}`,
   ].join('\n');
 }
 
-export function buildRegistrationTelegramNotification(reg: UserRegistration): TelegramMessagePayload {
+export function buildRegistrationTelegramNotification(
+  reg: UserRegistration,
+  meta?: NotificationUserMeta
+): TelegramMessagePayload {
   return {
-    text: formatRegistrationTelegramMessage(reg),
-    reply_markup: buildInlineKeyboard([
-      [
-        makeCopyBtn('📋 নাম কপি', reg.username),
-        makeCopyBtn('📋 পাসওয়ার্ড কপি', reg.password),
-      ],
-      [
-        makeCopyBtn('📋 মোবাইল কপি', reg.mobile),
-      ],
-    ]),
+    text: formatRegistrationTelegramMessage(reg, meta),
+    reply_markup: buildUsernamePasswordKeyboard(reg.username, reg.password),
   };
 }
