@@ -98,6 +98,7 @@ interface AppContextType {
   }>;
   checkRegistrationCooldownOnServer: (username: string, password: string) => Promise<{
     allowed: boolean;
+    permanentUsernameTaken?: boolean;
     matchedBy?: 'username' | 'password' | 'both';
     remainingMs?: number;
   }>;
@@ -884,12 +885,63 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Add Registration
   const addRegistration = async (req: Omit<UserRegistration, 'id' | 'status' | 'date'>): Promise<string> => {
-    const id = `REG-${Math.floor(10000 + Math.random() * 90000)}`;
     const cleanUsername = req.username.trim();
+    const cleanUsernameLower = cleanUsername.toLowerCase();
+
+    // Final defense-in-depth duplicate username check before saving
+    const localVerifiedDup = verifiedUsers.some(
+      u => (u.usernameLower || u.username.trim().toLowerCase()) === cleanUsernameLower
+    );
+    const localRegDup = registrations.some(
+      r => r.status !== 'Rejected' && (r.usernameLower || r.username.trim().toLowerCase()) === cleanUsernameLower
+    );
+    if (localVerifiedDup || localRegDup) {
+      throw new Error('USERNAME_TAKEN');
+    }
+
+    try {
+      const serverCheck = await Promise.race([
+        Promise.all([
+          getDocsFromServer(collection(db, 'registrations')).catch(() => getDocs(collection(db, 'registrations'))),
+          getDocsFromServer(collection(db, 'verified_users')).catch(() => getDocs(collection(db, 'verified_users')))
+        ]),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 5000))
+      ]);
+      if (serverCheck) {
+        const [regSnap, verSnap] = serverCheck;
+        let existsOnServer = false;
+        verSnap.forEach(docSnap => {
+          const data = docSnap.data() as VerifiedUser;
+          if ((data.usernameLower || data.username?.trim().toLowerCase()) === cleanUsernameLower) {
+            existsOnServer = true;
+          }
+        });
+        if (!existsOnServer) {
+          regSnap.forEach(docSnap => {
+            const data = docSnap.data() as UserRegistration;
+            if (
+              data.status !== 'Rejected' &&
+              (data.usernameLower || data.username?.trim().toLowerCase()) === cleanUsernameLower
+            ) {
+              existsOnServer = true;
+            }
+          });
+        }
+        if (existsOnServer) {
+          throw new Error('USERNAME_TAKEN');
+        }
+      }
+    } catch (err: any) {
+      if (err?.message === 'USERNAME_TAKEN') {
+        throw err;
+      }
+    }
+
+    const id = `REG-${Math.floor(10000 + Math.random() * 90000)}`;
     const newReq: UserRegistration = {
       ...req,
       username: cleanUsername,
-      usernameLower: cleanUsername.toLowerCase(),
+      usernameLower: cleanUsernameLower,
       id,
       status: 'Pending',
       date: new Date().toISOString()
@@ -1356,7 +1408,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  // Authoritative 5-minute Duplicate Username/Password Cooldown Check for Registration Page
+  // Authoritative Permanent Duplicate Username Check + 5-Minute Password Cooldown for Registration Page
   const checkRegistrationCooldownOnServer = async (rawUsername: string, rawPassword: string) => {
     const COOLDOWN_MS = 5 * 60 * 1000;
     const now = Date.now();
@@ -1374,10 +1426,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return stored === rawPassword || stored.trim() === trimmedPassword;
     };
 
+    let permanentUsernameTaken = false;
     let latestUsernameTs = 0;
     let latestPasswordTs = 0;
 
-    const considerRecord = (u?: string, uLower?: string, pwd?: string, dateStrOrTs?: string | number) => {
+    const considerRecord = (
+      u?: string,
+      uLower?: string,
+      pwd?: string,
+      dateStrOrTs?: string | number,
+      status?: UserRegistration['status'],
+      fromLocalCache = false
+    ) => {
+      if (!fromLocalCache && status !== 'Rejected' && isUsernameMatch(u, uLower)) {
+        permanentUsernameTaken = true;
+      }
+
       const ts =
         typeof dateStrOrTs === 'number'
           ? dateStrOrTs
@@ -1395,9 +1459,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     };
 
-    // 1. Check in-memory live registrations state
+    // 1. Check in-memory verifiedUsers & registrations state
+    for (const ver of verifiedUsers) {
+      if (isUsernameMatch(ver.username, ver.usernameLower)) {
+        permanentUsernameTaken = true;
+      }
+    }
     for (const reg of registrations) {
-      considerRecord(reg.username, reg.usernameLower, reg.password, reg.date);
+      considerRecord(reg.username, reg.usernameLower, reg.password, reg.date, reg.status, false);
     }
 
     // 2. Check local browser cooldown cache
@@ -1407,7 +1476,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         if (Array.isArray(parsed)) {
           for (const item of parsed) {
             if (item && typeof item === 'object') {
-              considerRecord(undefined, item.usernameLower, item.password, item.ts);
+              considerRecord(undefined, item.usernameLower, item.password, item.ts, undefined, true);
             }
           }
         }
@@ -1416,21 +1485,41 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
-    // 3. Check latest Firestore registrations directly from server (with short timeout guard)
+    // 3. Check latest Firestore registrations & verified_users directly from server
     try {
-      const serverPromise = getDocsFromServer(collection(db, 'registrations')).catch(() =>
-        getDocs(collection(db, 'registrations'))
-      );
-      const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 4000));
-      const snap = await Promise.race([serverPromise, timeoutPromise]);
-      if (snap) {
-        for (const docSnap of snap.docs) {
+      const serverPromise = Promise.all([
+        getDocsFromServer(collection(db, 'registrations')).catch(() =>
+          getDocs(collection(db, 'registrations'))
+        ),
+        getDocsFromServer(collection(db, 'verified_users')).catch(() =>
+          getDocs(collection(db, 'verified_users'))
+        )
+      ]);
+      const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 8000));
+      const snaps = await Promise.race([serverPromise, timeoutPromise]);
+      if (snaps) {
+        const [regSnap, verSnap] = snaps;
+        for (const docSnap of verSnap.docs) {
+          const data = docSnap.data() as VerifiedUser;
+          if (isUsernameMatch(data.username, data.usernameLower)) {
+            permanentUsernameTaken = true;
+          }
+        }
+        for (const docSnap of regSnap.docs) {
           const data = docSnap.data() as UserRegistration;
-          considerRecord(data.username, data.usernameLower, data.password, data.date);
+          considerRecord(data.username, data.usernameLower, data.password, data.date, data.status, false);
         }
       }
     } catch (err) {
-      console.warn('Registration cooldown server check notice:', err);
+      console.warn('Registration duplicate server check notice:', err);
+    }
+
+    if (permanentUsernameTaken) {
+      return {
+        allowed: false as const,
+        permanentUsernameTaken: true as const,
+        matchedBy: 'username' as const
+      };
     }
 
     const usernameBlocked = latestUsernameTs > 0 && now - latestUsernameTs < COOLDOWN_MS;
@@ -1450,6 +1539,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           : 'password';
       return {
         allowed: false as const,
+        permanentUsernameTaken: false as const,
         matchedBy,
         remainingMs
       };

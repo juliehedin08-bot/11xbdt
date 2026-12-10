@@ -51,9 +51,11 @@ export default function Register() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [usernameError, setUsernameError] = useState('');
   const [mobileError, setMobileError] = useState('');
   const [referralError, setReferralError] = useState('');
   const [duplicateError, setDuplicateError] = useState<{
+    permanentUsernameTaken?: boolean;
     matchedBy: 'username' | 'password' | 'both';
     remainingMs: number;
   } | null>(null);
@@ -90,12 +92,12 @@ export default function Register() {
     };
   }, [modalOpen, isVerifying, countdown]);
 
-  // Live 1-second cooldown countdown for duplicate username/password notice
+  // Live 1-second cooldown countdown for temporary password/rejected cooldown notice
   useEffect(() => {
-    if (!duplicateError) return;
+    if (!duplicateError || duplicateError.permanentUsernameTaken) return;
     const timer = window.setInterval(() => {
       setDuplicateError((prev) => {
-        if (!prev) return null;
+        if (!prev || prev.permanentUsernameTaken) return prev;
         const nextRemaining = prev.remainingMs - 1000;
         if (nextRemaining <= 0) {
           return null;
@@ -104,7 +106,7 @@ export default function Register() {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [Boolean(duplicateError)]);
+  }, [Boolean(duplicateError && !duplicateError.permanentUsernameTaken)]);
 
   const formatRemainingTime = (ms: number) => {
     const totalSec = Math.max(1, Math.ceil(ms / 1000));
@@ -117,6 +119,9 @@ export default function Register() {
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
+    if (name === 'username' && usernameError) {
+      setUsernameError('');
+    }
     if (name === 'referralCode' && referralError) {
       setReferralError('');
     }
@@ -143,18 +148,32 @@ export default function Register() {
     });
   };
 
+  const handleUsernameBlur = async () => {
+    const clean = formData.username.trim();
+    if (clean.length < 3) return;
+    const check = await checkRegistrationCooldownOnServer(clean, '');
+    if (!check.allowed && check.permanentUsernameTaken) {
+      setUsernameError('এই ইউজারনেমটি ইতিমধ্যেই ব্যবহৃত হয়েছে! অনুগ্রহ করে অন্য একটি ইউজারনেম দিন।');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setUsernameError('');
     setMobileError('');
     setReferralError('');
     setDuplicateError(null);
 
     if (!formData.username.trim()) {
-      toast.error('অনুগ্রহ করে ইউজারনেম লিখুন');
+      const msg = 'অনুগ্রহ করে ইউজারনেম লিখুন';
+      setUsernameError(msg);
+      toast.error(msg);
       return;
     }
     if (formData.username.trim().length < 3) {
-      toast.error('ইউজারনেম অন্তত ৩ অক্ষরের হতে হবে');
+      const msg = 'ইউজারনেম অন্তত ৩ অক্ষরের হতে হবে';
+      setUsernameError(msg);
+      toast.error(msg);
       return;
     }
     if (!formData.password) {
@@ -200,15 +219,27 @@ export default function Register() {
     setIsSubmitting(true);
 
     try {
-      // Prevent duplicate registration with same username or password for 5 minutes
+      // Permanently block duplicate username + keep 5-min guard on duplicate password
       const cooldownCheck = await checkRegistrationCooldownOnServer(
         formData.username,
         formData.password
       );
       if (!cooldownCheck.allowed) {
+        if (cooldownCheck.permanentUsernameTaken) {
+          const msg = 'এই ইউজারনেমটি ইতিমধ্যেই ব্যবহৃত হয়েছে! একই ইউজারনেম দিয়ে পুনরায় রেজিস্ট্রেশন করা যাবে না।';
+          setUsernameError(msg);
+          setDuplicateError({
+            permanentUsernameTaken: true,
+            matchedBy: 'username',
+            remainingMs: 0
+          });
+          toast.error(msg);
+          setIsSubmitting(false);
+          return;
+        }
         const matchedBy = cooldownCheck.matchedBy || 'both';
         const remainingMs = cooldownCheck.remainingMs || 5 * 60 * 1000;
-        setDuplicateError({ matchedBy, remainingMs });
+        setDuplicateError({ permanentUsernameTaken: false, matchedBy, remainingMs });
         const subjectLabel =
           matchedBy === 'both'
             ? 'এই নাম ও পাসওয়ার্ড'
@@ -274,9 +305,20 @@ export default function Register() {
         mobile: '',
         referralCode: ''
       });
-    } catch (err) {
-      console.error(err);
-      toast.error('রেজিস্ট্রেশন জমা দিতে সমস্যা হয়েছে, অনুগ্রহ করে আবার চেষ্টা করুন');
+    } catch (err: any) {
+      if (err?.message === 'USERNAME_TAKEN') {
+        const msg = 'এই ইউজারনেমটি ইতিমধ্যেই ব্যবহৃত হয়েছে! একই ইউজারনেম দিয়ে পুনরায় রেজিস্ট্রেশন করা যাবে না।';
+        setUsernameError(msg);
+        setDuplicateError({
+          permanentUsernameTaken: true,
+          matchedBy: 'username',
+          remainingMs: 0
+        });
+        toast.error(msg);
+      } else {
+        console.error(err);
+        toast.error('রেজিস্ট্রেশন জমা দিতে সমস্যা হয়েছে, অনুগ্রহ করে আবার চেষ্টা করুন');
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -325,8 +367,19 @@ export default function Register() {
                 placeholder="Username"
                 value={formData.username}
                 onChange={handleChange}
-                className="w-full px-3.5 md:px-5 py-2.5 md:py-4 rounded-lg md:rounded-xl border border-gray-300 bg-white text-xs md:text-base text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-black transition-all"
+                onBlur={() => void handleUsernameBlur()}
+                className={`w-full px-3.5 md:px-5 py-2.5 md:py-4 rounded-lg md:rounded-xl border bg-white text-xs md:text-base text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 transition-all ${
+                  usernameError
+                    ? 'border-red-500 ring-2 ring-red-500/40 focus:ring-red-500'
+                    : 'border-gray-300 focus:ring-black'
+                }`}
               />
+              {usernameError && (
+                <p className="mt-1.5 text-xs md:text-sm text-red-600 font-semibold flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  <AlertCircle size={15} className="shrink-0 text-red-600" />
+                  <span>{usernameError}</span>
+                </p>
+              )}
             </div>
 
             {/* Password */}
@@ -434,20 +487,33 @@ export default function Register() {
                 <div className="flex items-start gap-2">
                   <AlertCircle size={17} className="shrink-0 text-red-600 mt-0.5" />
                   <div className="space-y-1 leading-relaxed">
-                    <p className="font-bold text-red-800">
-                      {duplicateError.matchedBy === 'both'
-                        ? 'এই নাম ও পাসওয়ার্ড দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'
-                        : duplicateError.matchedBy === 'username'
-                        ? 'এই নাম (ইউজারনেম) দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'
-                        : 'এই পাসওয়ার্ড দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'}
-                    </p>
-                    <p className="font-semibold text-red-700">
-                      অনুগ্রহ করে লগইন করুন অথবা{' '}
-                      <span className="font-black text-red-900 underline underline-offset-2">
-                        {formatRemainingTime(duplicateError.remainingMs)}
-                      </span>{' '}
-                      (৫ মিনিট) পরে আবার চেষ্টা করুন।
-                    </p>
+                    {duplicateError.permanentUsernameTaken ? (
+                      <>
+                        <p className="font-bold text-red-800">
+                          এই ইউজারনেমটি দিয়ে ইতিমধ্যেই রেজিস্ট্রেশন করা হয়েছে!
+                        </p>
+                        <p className="font-semibold text-red-700">
+                          একই ইউজারনেম দিয়ে পুনরায় রেজিস্ট্রেশন করা যাবে না। অনুগ্রহ করে নতুন ইউজারনেম ব্যবহার করুন অথবা আপনার একাউন্টে লগইন করুন।
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="font-bold text-red-800">
+                          {duplicateError.matchedBy === 'both'
+                            ? 'এই নাম ও পাসওয়ার্ড দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'
+                            : duplicateError.matchedBy === 'username'
+                            ? 'এই নাম (ইউজারনেম) দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'
+                            : 'এই পাসওয়ার্ড দিয়ে ইতিমধ্যে রেজিস্ট্রেশন করা হয়েছে!'}
+                        </p>
+                        <p className="font-semibold text-red-700">
+                          অনুগ্রহ করে লগইন করুন অথবা{' '}
+                          <span className="font-black text-red-900 underline underline-offset-2">
+                            {formatRemainingTime(duplicateError.remainingMs)}
+                          </span>{' '}
+                          (৫ মিনিট) পরে আবার চেষ্টা করুন।
+                        </p>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="pl-6">
