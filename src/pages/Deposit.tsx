@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Copy, CheckCircle2, ShieldCheck, AlertCircle, Loader2, UserCheck, MessageCircle, RefreshCw, UserPlus } from 'lucide-react';
+import { Copy, CheckCircle2, ShieldCheck, AlertCircle, Loader2, UserCheck, MessageCircle, RefreshCw, UserPlus, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Card, CardContent } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
@@ -302,25 +302,35 @@ export default function Deposit() {
                   </div>
                 )}
 
-                <Button
-                  type="submit"
-                  size="lg"
-                  fullWidth
-                  disabled={isVerifying}
-                  className="!bg-[#FFCC00] hover:!bg-[#eab308] !text-black font-black tracking-wide text-sm md:text-base py-3 md:py-3.5 rounded-xl border-none shadow-md hover:shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.99]"
-                >
-                  {isVerifying ? (
-                    <>
-                      <Loader2 size={18} className="animate-spin" />
-                      সার্ভারে যাচাই করা হচ্ছে...
-                    </>
-                  ) : (
-                    <>
-                      <UserCheck size={18} />
-                      ভেরিফাই করুন (Verify)
-                    </>
-                  )}
-                </Button>
+                <div className="space-y-2.5">
+                  <Button
+                    type="submit"
+                    size="lg"
+                    fullWidth
+                    disabled={isVerifying}
+                    className="!bg-[#FFCC00] hover:!bg-[#eab308] !text-black font-black tracking-wide text-sm md:text-base py-3 md:py-3.5 rounded-xl border-none shadow-md hover:shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.99]"
+                  >
+                    {isVerifying ? (
+                      <>
+                        <Loader2 size={18} className="animate-spin" />
+                        সার্ভারে যাচাই করা হচ্ছে...
+                      </>
+                    ) : (
+                      <>
+                        <UserCheck size={18} />
+                        ভেরিফাই করুন (Verify)
+                      </>
+                    )}
+                  </Button>
+
+                  <Link
+                    to="/status"
+                    className="w-full inline-flex items-center justify-center gap-2 py-3 md:py-3.5 px-4 rounded-xl bg-[#1f2c37] hover:bg-[#2a3b49] text-white font-bold tracking-wide text-sm md:text-base shadow-sm hover:shadow-md transition-all active:scale-[0.99] no-underline"
+                  >
+                    <Search size={18} />
+                    স্ট্যাটাস / অনুসন্ধান (Status)
+                  </Link>
+                </div>
               </form>
             </CardContent>
           </Card>

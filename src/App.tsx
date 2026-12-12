@@ -72,7 +72,10 @@ function PublicLayout() {
   const { pathname } = useLocation();
   const isRegisterPage = pathname === '/register';
   const hideNavbar =
-    isRegisterPage || pathname === '/deposit' || pathname === '/withdraw';
+    isRegisterPage ||
+    pathname === '/deposit' ||
+    pathname === '/withdraw' ||
+    pathname === '/status';
 
   if (pathname === '/') {
     return <Outlet />;

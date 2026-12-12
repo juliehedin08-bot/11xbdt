@@ -84,7 +84,7 @@ export default function Status() {
   };
 
   return (
-    <div className="py-6 md:py-12 px-3 md:px-4 min-h-screen">
+    <div className="flex-1 bg-white py-6 md:py-12 px-3 md:px-4">
       <div className="container mx-auto max-w-3xl">
         <div className="text-center mb-4 md:mb-10">
           <h1 className="text-xl md:text-4xl font-bold mb-1.5 md:mb-4">Track Your Request</h1>
