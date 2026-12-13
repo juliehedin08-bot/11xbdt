@@ -60,7 +60,9 @@ export default function AdminLogin() {
     let active = true;
     void checkAdminSetupStatusOnServer().then((res) => {
       if (!active) return;
-      if (!res.error && !res.isConfigured) {
+      if (res.quotaExceeded) {
+        setLoginError('ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে। অনুগ্রহ করে লিমিট রিসেট হওয়া পর্যন্ত অপেক্ষা করুন।');
+      } else if (!res.error && !res.isConfigured) {
         setMode('setup');
       }
     });
@@ -118,6 +120,10 @@ export default function AdminLogin() {
         navigate('/admin/dashboard');
       } else if (res.reason === 'not_configured') {
         setMode('setup');
+      } else if (res.reason === 'quota_exceeded') {
+        const msg = 'ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে। অনুগ্রহ করে লিমিট রিসেট হওয়া পর্যন্ত অপেক্ষা করুন।';
+        setLoginError(msg);
+        toast.error('Database quota exceeded');
       } else if (res.reason === 'error') {
         setLoginError('সার্ভারের সাথে সংযোগ সমস্যা। আবার চেষ্টা করুন।');
         toast.error('Connection error');
@@ -158,6 +164,8 @@ export default function AdminLogin() {
         toast.success('আগের তথ্য সঠিক! এবার নতুন ইউজারনেম ও পাসওয়ার্ড দিন');
       } else if (res.reason === 'not_configured') {
         setMode('setup');
+      } else if (res.reason === 'quota_exceeded') {
+        setForgotError('ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে। অনুগ্রহ করে লিমিট রিসেট হওয়া পর্যন্ত অপেক্ষা করুন।');
       } else if (res.reason === 'error') {
         setForgotError('সার্ভারের সাথে সংযোগ সমস্যা। আবার চেষ্টা করুন।');
       } else {

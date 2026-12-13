@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { ComponentType, Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Outlet, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AppProvider, useAppContext } from './context/AppContext';
@@ -13,52 +13,75 @@ import { isRegisterStyleRoute } from './utils/affiliateLinks';
 // Eager Home entry for instant render on /
 import Home from './pages/Home';
 
+const CHUNK_RETRY_STORAGE_KEY = 'app_chunk_retry_once';
+
+function lazyWithRetry<T extends ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      const mod = await importer();
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(CHUNK_RETRY_STORAGE_KEY);
+      }
+      return mod;
+    } catch (err) {
+      if (typeof window !== 'undefined') {
+        const alreadyRetried = sessionStorage.getItem(CHUNK_RETRY_STORAGE_KEY) === '1';
+        if (!alreadyRetried) {
+          sessionStorage.setItem(CHUNK_RETRY_STORAGE_KEY, '1');
+          window.location.reload();
+          return new Promise<{ default: T }>(() => {});
+        }
+      }
+      throw err;
+    }
+  });
+}
+
 // Lazy-loaded Layouts & Pages
-const Navbar = lazy(() => import('./components/layout/Navbar'));
-const Footer = lazy(() => import('./components/layout/Footer'));
-const BottomNav = lazy(() => import('./components/layout/BottomNav'));
-const AdminLayout = lazy(() => import('./components/layout/AdminLayout'));
+const Navbar = lazyWithRetry(() => import('./components/layout/Navbar'));
+const Footer = lazyWithRetry(() => import('./components/layout/Footer'));
+const BottomNav = lazyWithRetry(() => import('./components/layout/BottomNav'));
+const AdminLayout = lazyWithRetry(() => import('./components/layout/AdminLayout'));
 
-const Deposit = lazy(() => import('./pages/Deposit'));
-const Withdraw = lazy(() => import('./pages/Withdraw'));
-const Status = lazy(() => import('./pages/Status'));
-const Register = lazy(() => import('./pages/Register'));
-const JoinAffiliate = lazy(() => import('./pages/JoinAffiliate'));
-const Profile = lazy(() => import('./pages/Profile'));
+const Deposit = lazyWithRetry(() => import('./pages/Deposit'));
+const Withdraw = lazyWithRetry(() => import('./pages/Withdraw'));
+const Status = lazyWithRetry(() => import('./pages/Status'));
+const Register = lazyWithRetry(() => import('./pages/Register'));
+const JoinAffiliate = lazyWithRetry(() => import('./pages/JoinAffiliate'));
+const Profile = lazyWithRetry(() => import('./pages/Profile'));
 
-const HowItWorks = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.HowItWorks })));
-const Contact = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.Contact })));
-const Terms = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.Terms })));
-const Privacy = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.Privacy })));
-const RulesAndRegulations = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.RulesAndRegulations })));
-const CasinoRules = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.CasinoRules })));
-const KYC = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.KYC })));
-const ResponsibleGaming = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.ResponsibleGaming })));
-const AboutUs = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutUs })));
-const SelfExclusionPolicy = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.SelfExclusionPolicy })));
-const UnderagePolicy = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.UnderagePolicy })));
+const HowItWorks = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.HowItWorks })));
+const Contact = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.Contact })));
+const Terms = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.Terms })));
+const Privacy = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.Privacy })));
+const RulesAndRegulations = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.RulesAndRegulations })));
+const CasinoRules = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.CasinoRules })));
+const KYC = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.KYC })));
+const ResponsibleGaming = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.ResponsibleGaming })));
+const AboutUs = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutUs })));
+const SelfExclusionPolicy = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.SelfExclusionPolicy })));
+const UnderagePolicy = lazyWithRetry(() => import('./pages/InfoPages').then((m) => ({ default: m.UnderagePolicy })));
 
-const AdminLogin = lazy(() => import('./pages/admin/AdminLogin'));
-const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
-const AdminDeposits = lazy(() => import('./pages/admin/AdminDeposits'));
-const AdminWithdrawals = lazy(() => import('./pages/admin/AdminWithdrawals'));
-const AdminRegistrations = lazy(() => import('./pages/admin/AdminRegistrations'));
-const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
-const AdminTutorials = lazy(() => import('./pages/admin/AdminTutorials'));
-const AdminHistorySheet = lazy(() => import('./pages/admin/AdminHistorySheet'));
-const AdminReferralCodes = lazy(() => import('./pages/admin/AdminReferralCodes'));
-const AdminAffiliates = lazy(() => import('./pages/admin/AdminAffiliates'));
-const AdminGames = lazy(() => import('./pages/admin/AdminGames'));
+const AdminLogin = lazyWithRetry(() => import('./pages/admin/AdminLogin'));
+const AdminDashboard = lazyWithRetry(() => import('./pages/admin/AdminDashboard'));
+const AdminDeposits = lazyWithRetry(() => import('./pages/admin/AdminDeposits'));
+const AdminWithdrawals = lazyWithRetry(() => import('./pages/admin/AdminWithdrawals'));
+const AdminRegistrations = lazyWithRetry(() => import('./pages/admin/AdminRegistrations'));
+const AdminSettings = lazyWithRetry(() => import('./pages/admin/AdminSettings'));
+const AdminTutorials = lazyWithRetry(() => import('./pages/admin/AdminTutorials'));
+const AdminHistorySheet = lazyWithRetry(() => import('./pages/admin/AdminHistorySheet'));
+const AdminReferralCodes = lazyWithRetry(() => import('./pages/admin/AdminReferralCodes'));
+const AdminGames = lazyWithRetry(() => import('./pages/admin/AdminGames'));
 
 function RouteSyncWatcher() {
   const { pathname } = useLocation();
-  const { activateFullSync } = useAppContext();
+  const { syncRouteScope } = useAppContext();
 
   useEffect(() => {
-    if (pathname !== '/' && pathname !== '/index.html') {
-      activateFullSync();
-    }
-  }, [pathname, activateFullSync]);
+    syncRouteScope(pathname);
+  }, [pathname, syncRouteScope]);
 
   return null;
 }
@@ -136,7 +159,6 @@ export default function App() {
                 <Route path="/admin/withdrawals" element={<AdminWithdrawals />} />
                 <Route path="/admin/registrations" element={<AdminRegistrations />} />
                 <Route path="/admin/referral-codes" element={<AdminReferralCodes />} />
-                <Route path="/admin/affiliates" element={<AdminAffiliates />} />
                 <Route path="/admin/history" element={<AdminHistorySheet />} />
                 <Route path="/admin/games" element={<AdminGames />} />
                 <Route path="/admin/tutorials" element={<AdminTutorials />} />

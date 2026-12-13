@@ -18,7 +18,7 @@ export default function Deposit() {
   const [verifyInput, setVerifyInput] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [verifiedUsername, setVerifiedUsername] = useState<string | null>(null);
-  const [verifyError, setVerifyError] = useState<{ type: 'not_found' | 'pending' | 'rejected' | 'empty' | 'error'; checkedName?: string } | null>(null);
+  const [verifyError, setVerifyError] = useState<{ type: 'not_found' | 'pending' | 'rejected' | 'empty' | 'quota_exceeded' | 'error'; checkedName?: string } | null>(null);
   
   const [formData, setFormData] = useState({
     username: '',
@@ -62,6 +62,10 @@ export default function Deposit() {
             ? 'এই ইউজারনেমটি এখনো এডমিন প্যানেল থেকে অনুমোদন দেওয়া হয়নি!'
             : reason === 'rejected'
             ? 'দুঃখিত! এই ইউজারনেমটি বাতিল করা হয়েছে'
+            : reason === 'quota_exceeded'
+            ? 'ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে — অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন'
+            : reason === 'error'
+            ? 'সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে'
             : 'দুঃখিত! এই ইউজারনেমটি সার্ভারে পাওয়া যায়নি'
         );
       }
@@ -262,6 +266,10 @@ export default function Deposit() {
                           <p className="font-bold">
                             দুঃখিত! "{verifyError.checkedName}" ইউজারনেমটি এডমিন কর্তৃক বাতিল করা হয়েছে। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।
                           </p>
+                        ) : verifyError.type === 'quota_exceeded' ? (
+                          <p className="font-bold">
+                            অনেক বেশি ট্রাফিকের কারণে ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর বা লিমিট রিসেট হলে আবার চেষ্টা করুন অথবা এডমিন সাপোর্টে যোগাযোগ করুন।
+                          </p>
                         ) : verifyError.type === 'error' ? (
                           <p className="font-bold">সার্ভারের সাথে সংযোগ করা যাচ্ছে না। অনুগ্রহ করে ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।</p>
                         ) : (
@@ -277,7 +285,7 @@ export default function Deposit() {
                       </div>
                     </div>
 
-                    {(verifyError.type === 'not_found' || verifyError.type === 'pending') && (
+                    {(verifyError.type === 'not_found' || verifyError.type === 'pending' || verifyError.type === 'quota_exceeded' || verifyError.type === 'error') && (
                       <div className="flex flex-wrap gap-2 pt-1 pl-6">
                         {verifyError.type === 'not_found' && (
                           <Link

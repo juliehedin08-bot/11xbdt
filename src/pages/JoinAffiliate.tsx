@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Link2,
@@ -21,12 +21,13 @@ import toast from 'react-hot-toast';
 import { useAppContext } from '../context/AppContext';
 import { AffiliateAgent } from '../types';
 import { buildAgentReferralLink } from '../utils/affiliateLinks';
+import { BrandLogo } from '../components/brand/BrandLogo';
 import { CONFIG } from '../config';
 
 export default function JoinAffiliate() {
   const {
     loginAffiliateAgentOnServer,
-    registrations,
+    getAffiliateRegistrationCount,
     paymentSettings,
     supportWhatsAppUrl,
   } = useAppContext();
@@ -41,6 +42,7 @@ export default function JoinAffiliate() {
     agent: AffiliateAgent;
     isCodeActive: boolean;
   } | null>(null);
+  const [registeredCount, setRegisteredCount] = useState<number>(0);
   const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
 
   const agentReferralLink = useMemo(() => {
@@ -48,22 +50,26 @@ export default function JoinAffiliate() {
     return code ? buildAgentReferralLink(code, paymentSettings?.affiliateDomain) : '';
   }, [approvedAgent, paymentSettings?.affiliateDomain]);
 
-  const registeredCount = useMemo(() => {
-    const codeLower =
-      approvedAgent?.agent.referralCodeLower ||
-      approvedAgent?.agent.referralCode?.trim().toLowerCase() ||
-      '';
-    if (!codeLower) return 0;
-    return registrations.filter(
-      (r) => (r.referralCode || '').trim().toLowerCase() === codeLower
-    ).length;
-  }, [approvedAgent, registrations]);
+  useEffect(() => {
+    const code = approvedAgent?.agent.referralCode?.trim() || '';
+    if (!code) {
+      setRegisteredCount(0);
+      return;
+    }
+    let active = true;
+    void getAffiliateRegistrationCount(code).then((count) => {
+      if (active) setRegisteredCount(count);
+    });
+    return () => {
+      active = false;
+    };
+  }, [approvedAgent, getAffiliateRegistrationCount]);
 
   const handleCopy = (text: string, type: 'code' | 'link') => {
     if (!text) return;
     navigator.clipboard.writeText(text);
     setCopiedField(type);
-    toast.success(type === 'link' ? 'এজেন্ট লিংক কপি হয়েছে!' : 'রেফারেল কোড কপি হয়েছে!');
+    toast.success(type === 'link' ? 'এফিলিয়েট লিংক কপি হয়েছে!' : 'রেফারেল কোড কপি হয়েছে!');
     window.setTimeout(() => setCopiedField(null), 2000);
   };
 
@@ -74,7 +80,7 @@ export default function JoinAffiliate() {
     setApprovedAgent(null);
 
     if (!lookupName.trim() || !lookupPassword) {
-      setLookupError('অনুগ্রহ করে এজেন্ট নাম এবং পাসওয়ার্ড দিন');
+      setLookupError('অনুগ্রহ করে এফিলিয়েট নাম এবং পাসওয়ার্ড দিন');
       return;
     }
 
@@ -90,11 +96,13 @@ export default function JoinAffiliate() {
       } else if (res.reason === 'pending' && res.agent) {
         setLookupPendingAgent(res.agent);
       } else if (res.reason === 'rejected') {
-        setLookupError('দুঃখিত! আপনার এজেন্ট আবেদনটি বাতিল করা হয়েছে।');
+        setLookupError('দুঃখিত! আপনার এফিলিয়েট আবেদনটি বাতিল করা হয়েছে।');
       } else if (res.reason === 'not_found') {
-        setLookupError('এই নামে কোনো এজেন্ট পাওয়া যায়নি।');
+        setLookupError('এই নামে কোনো এফিলিয়েট পাওয়া যায়নি।');
       } else if (res.reason === 'invalid_credentials') {
-        setLookupError('এজেন্ট নাম অথবা পাসওয়ার্ড সঠিক নয়।');
+        setLookupError('এফিলিয়েট নাম অথবা পাসওয়ার্ড সঠিক নয়।');
+      } else if (res.reason === 'quota_exceeded') {
+        setLookupError('অনেক বেশি ট্রাফিকের কারণে ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর বা লিমিট রিসেট হলে আবার চেষ্টা করুন।');
       } else {
         setLookupError('সার্ভার থেকে তথ্য যাচাই করতে সমস্যা হয়েছে।');
       }
@@ -129,9 +137,9 @@ export default function JoinAffiliate() {
                 <ArrowLeft size={18} />
               </Link>
 
-              <h1 className="text-xl sm:text-2xl font-black text-white text-center tracking-tight">
-                Join Affiliate
-              </h1>
+              <div className="flex items-center justify-center">
+                <BrandLogo className="h-10 sm:h-12 w-auto" />
+              </div>
 
               <Link
                 to="/"
@@ -165,7 +173,7 @@ export default function JoinAffiliate() {
                 <div className="bg-[#0b0d13] border border-emerald-500/35 rounded-2xl p-4 space-y-3.5">
                   <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
                     <div>
-                      <p className="text-[11px] text-gray-400">এজেন্ট নাম</p>
+                      <p className="text-[11px] text-gray-400">এফিলিয়েট নাম</p>
                       <p className="text-base font-black text-white">
                         {approvedAgent.agent.agentName}
                       </p>
@@ -177,7 +185,7 @@ export default function JoinAffiliate() {
                           : 'bg-red-500/15 text-red-300 border-red-500/35'
                       }`}
                     >
-                      {approvedAgent.isCodeActive ? 'সক্রিয় এজেন্ট' : 'কোড বন্ধ আছে'}
+                      {approvedAgent.isCodeActive ? 'সক্রিয় এফিলিয়েট' : 'কোড বন্ধ আছে'}
                     </span>
                   </div>
 
@@ -202,11 +210,11 @@ export default function JoinAffiliate() {
                     </p>
                   </div>
 
-                  {/* Agent Referral Link */}
+                  {/* Affiliate Referral Link */}
                   <div className="bg-[#14161f] border border-emerald-500/30 rounded-xl p-3 space-y-2">
                     <span className="text-[11px] text-emerald-300 font-bold flex items-center gap-1.5">
                       <Link2 size={13} />
-                      আপনার নিজস্ব এজেন্ট লিংক
+                      আপনার নিজস্ব এফিলিয়েট লিংক
                     </span>
                     <div className="bg-[#0b0d13] border border-white/10 rounded-lg px-3 py-2 text-xs font-mono text-white break-all select-all">
                       {agentReferralLink}
@@ -254,7 +262,7 @@ export default function JoinAffiliate() {
                   className="w-full py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <LogOut size={14} />
-                  অন্য এজেন্ট অ্যাকাউন্ট দিয়ে দেখুন
+                  অন্য এফিলিয়েট অ্যাকাউন্ট দিয়ে দেখুন
                 </button>
               </div>
             ) : lookupPendingAgent ? (
@@ -264,7 +272,7 @@ export default function JoinAffiliate() {
                 </div>
                 <h2 className="text-base font-black text-white">আবেদন অনুমোদনের অপেক্ষায়</h2>
                 <p className="text-xs text-gray-300 leading-relaxed">
-                  <strong className="text-[#FFCC00]">{lookupPendingAgent.agentName}</strong>, আপনার এজেন্ট আবেদনটি এখনো অ্যাডমিন প্যানেল থেকে অনুমোদন দেওয়া হয়নি। অনুমোদিত হলেই এখান থেকে আপনার কোড ও লিংক পাবেন।
+                  <strong className="text-[#FFCC00]">{lookupPendingAgent.agentName}</strong>, আপনার এফিলিয়েট আবেদনটি এখনো অ্যাডমিন প্যানেল থেকে অনুমোদন দেওয়া হয়নি। অনুমোদিত হলেই এখান থেকে আপনার কোড ও লিংক পাবেন।
                 </p>
                 <button
                   type="button"
@@ -280,18 +288,18 @@ export default function JoinAffiliate() {
                   <div className="w-7 h-7 rounded-lg bg-[#FFCC00] text-black flex items-center justify-center">
                     <Link2 size={15} />
                   </div>
-                  <h2 className="text-base sm:text-lg font-black text-[#FFCC00]">
-                    লিংক বের করুন
-                  </h2>
+                  <h1 className="text-base sm:text-lg font-black text-[#FFCC00]">
+                    Join Affiliate
+                  </h1>
                 </div>
 
                 <p className="text-xs text-gray-300 bg-[#0b0d13] border border-white/10 rounded-xl p-3 leading-relaxed">
-                  অনুমোদিত এজেন্টরা আপনার <strong className="text-[#FFCC00]">এজেন্ট নাম ও পাসওয়ার্ড</strong> দিয়ে লগইন করে নিজের রেফারেল কোড ও লিংক বের করতে পারবেন।
+                  অনুমোদিত এফিলিয়েটরা আপনার <strong className="text-[#FFCC00]">এফিলিয়েট নাম ও পাসওয়ার্ড</strong> দিয়ে লগইন করে নিজের রেফারেল কোড ও লিংক বের করতে পারবেন।
                 </p>
 
                 <div>
                   <label className="block text-xs font-bold text-gray-200 mb-1">
-                    এজেন্টের নাম (Agent Name) <span className="text-red-400">*</span>
+                    এফিলিয়েটের নাম (Affiliate Name) <span className="text-red-400">*</span>
                   </label>
                   <input
                     type="text"
@@ -301,7 +309,7 @@ export default function JoinAffiliate() {
                       setLookupName(e.target.value);
                       if (lookupError) setLookupError('');
                     }}
-                    placeholder="আপনার এজেন্ট নাম লিখুন"
+                    placeholder="আপনার এফিলিয়েট নাম লিখুন"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[#0b0d13] border border-white/15 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
                   />
                 </div>
@@ -319,7 +327,7 @@ export default function JoinAffiliate() {
                         setLookupPassword(e.target.value);
                         if (lookupError) setLookupError('');
                       }}
-                      placeholder="আপনার এজেন্ট পাসওয়ার্ড লিখুন"
+                      placeholder="আপনার এফিলিয়েট পাসওয়ার্ড লিখুন"
                       className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#0b0d13] border border-white/15 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
                     />
                     <button
@@ -352,7 +360,7 @@ export default function JoinAffiliate() {
                   ) : (
                     <>
                       <Link2 size={16} />
-                      এজেন্ট লিংক ও কোড দেখুন
+                      এফিলিয়েট লিংক ও কোড দেখুন
                     </>
                   )}
                 </button>

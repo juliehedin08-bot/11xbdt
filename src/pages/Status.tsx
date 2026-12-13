@@ -15,49 +15,50 @@ type AnyRequest =
 
 export default function Status() {
   const location = useLocation();
-  const { deposits, withdrawals, registrations } = useAppContext();
+  const { findRequestByIdOnServer } = useAppContext();
   
   const [searchId, setSearchId] = useState('');
   const [result, setResult] = useState<AnyRequest | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
+  const [isSearching, setIsSearching] = useState(false);
+
+  const handleSearch = async (idToSearch: string = searchId) => {
+    const clean = idToSearch.trim().toUpperCase();
+    if (!clean) return;
+    
+    setIsSearching(true);
+    setHasSearched(true);
+    try {
+      const found = await findRequestByIdOnServer(clean);
+      if (found) {
+        if (found.type === 'Registration') {
+          setResult({
+            ...found,
+            type: 'Registration',
+            status: (found.status === 'Approved' ? 'Completed' : found.status) as RequestStatus,
+            paymentMethod: 'Account Sign-up'
+          });
+        } else {
+          setResult(found);
+        }
+      } else {
+        setResult(null);
+      }
+    } catch {
+      setResult(null);
+    } finally {
+      setIsSearching(false);
+    }
+  };
 
   useEffect(() => {
     // If navigated from success modal with state
     if (location.state && location.state.requestId) {
       setSearchId(location.state.requestId);
-      handleSearch(location.state.requestId);
+      void handleSearch(location.state.requestId);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location]);
-
-  const handleSearch = (idToSearch: string = searchId) => {
-    if (!idToSearch) return;
-    
-    setHasSearched(true);
-    const deposit = deposits.find(d => d.id === idToSearch);
-    if (deposit) {
-      setResult({ ...deposit, type: 'Deposit' });
-      return;
-    }
-    
-    const withdrawal = withdrawals.find(w => w.id === idToSearch);
-    if (withdrawal) {
-      setResult({ ...withdrawal, type: 'Withdrawal' });
-      return;
-    }
-
-    const reg = registrations.find(r => r.id === idToSearch);
-    if (reg) {
-      setResult({ 
-        ...reg, 
-        type: 'Registration', 
-        status: (reg.status === 'Approved' ? 'Completed' : reg.status) as RequestStatus,
-        paymentMethod: 'Account Sign-up' 
-      });
-      return;
-    }
-    
-    setResult(null);
-  };
 
   const getTimelineSteps = (status: RequestStatus) => {
     const steps = [
@@ -101,8 +102,8 @@ export default function Status() {
                 className="font-mono text-xs md:text-sm"
                 onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
               />
-              <Button onClick={() => handleSearch()} className="px-4 md:px-8 min-w-[80px] md:min-w-[120px] text-xs md:text-base h-10 md:h-12">
-                CHECK
+              <Button onClick={() => void handleSearch()} disabled={isSearching} className="px-4 md:px-8 min-w-[80px] md:min-w-[120px] text-xs md:text-base h-10 md:h-12">
+                {isSearching ? 'CHECKING...' : 'CHECK'}
               </Button>
             </div>
           </CardContent>
@@ -157,7 +158,7 @@ export default function Status() {
                   <div className="mt-4 md:mt-10 bg-gray-50 rounded-lg p-3 md:p-6 grid grid-cols-2 gap-y-2 md:gap-y-4 gap-x-4 md:gap-x-8 text-xs md:text-sm border border-gray-200">
                     <div>
                       <p className="text-text-secondary mb-0.5">Amount</p>
-                      <p className="font-bold text-sm md:text-lg text-gray-900">৳{result.amount}</p>
+                      <p className="font-bold text-sm md:text-lg text-gray-900">{result.amount != null ? `৳${result.amount}` : 'N/A'}</p>
                     </div>
                     <div>
                       <p className="text-text-secondary mb-0.5">Date</p>

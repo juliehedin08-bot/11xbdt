@@ -1,10 +1,15 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import App from './App.tsx';
 import { initFirebaseDatabase } from './lib/firebase';
 import './index.css';
 
-if (typeof window !== 'undefined' && window.name === 'xyz-live-frame' && window.location.pathname === '/') {
-  window.location.replace('/__proxy_home' + window.location.search + window.location.hash);
+function shouldRedirectProxyFrame(): boolean {
+  if (typeof window !== 'undefined' && window.name === 'xyz-live-frame' && window.location.pathname === '/') {
+    window.location.replace('/__proxy_home' + window.location.search + window.location.hash);
+    return true;
+  }
+  return false;
 }
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
@@ -20,15 +25,15 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   }
 }
 
-async function startApp() {
+if (!shouldRedirectProxyFrame()) {
   void initFirebaseDatabase();
-  const { default: App } = await import('./App.tsx');
 
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <App />
-    </StrictMode>
-  );
+  const rootEl = document.getElementById('root');
+  if (rootEl) {
+    createRoot(rootEl).render(
+      <StrictMode>
+        <App />
+      </StrictMode>
+    );
+  }
 }
-
-void startApp();

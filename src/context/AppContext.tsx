@@ -8,10 +8,12 @@ import {
   onSnapshot, 
   query, 
   orderBy,
+  where,
+  limit,
+  getCountFromServer,
   getDoc,
   getDocFromServer,
   getDocs,
-  getDocsFromServer
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { DepositRequest, WithdrawalRequest, UserRegistration, VerifiedUser, ReferralCode, PaymentSettings, NtfySettings, AdminAuthRecord, AffiliateAgent, TutorialVideo, ManagedGame } from '../types';
@@ -44,7 +46,7 @@ import { formatDhakaTime, postToAppsScriptWebhook } from '../services/googleShee
 interface AppContextType {
   isAdmin: boolean;
   logoutAdmin: () => void;
-  checkAdminSetupStatusOnServer: () => Promise<{ isConfigured: boolean; error?: boolean }>;
+  checkAdminSetupStatusOnServer: () => Promise<{ isConfigured: boolean; error?: boolean; quotaExceeded?: boolean }>;
   setupInitialAdminCredentials: (
     username: string,
     password: string
@@ -52,11 +54,11 @@ interface AppContextType {
   loginAdminWithCredentials: (
     username: string,
     password: string
-  ) => Promise<{ success: boolean; reason?: 'not_configured' | 'invalid_credentials' | 'error' }>;
+  ) => Promise<{ success: boolean; reason?: 'not_configured' | 'invalid_credentials' | 'quota_exceeded' | 'error' }>;
   verifyAdminCredentialsOnServer: (
     username: string,
     password: string
-  ) => Promise<{ valid: boolean; reason?: 'not_configured' | 'invalid_credentials' | 'error' }>;
+  ) => Promise<{ valid: boolean; reason?: 'not_configured' | 'invalid_credentials' | 'quota_exceeded' | 'error' }>;
   resetAdminCredentialsOnServer: (params: {
     oldUsername: string;
     oldPassword: string;
@@ -93,14 +95,14 @@ interface AppContextType {
     verified: boolean;
     canonicalUsername?: string;
     source?: 'registration' | 'verified_list';
-    reason?: 'not_found' | 'pending' | 'rejected' | 'error';
+    reason?: 'not_found' | 'pending' | 'rejected' | 'quota_exceeded' | 'error';
   }>;
   verifyPasswordOnServer: (password: string) => Promise<{
     verified: boolean;
     matchedUsername?: string;
     multipleMatches?: boolean;
     source?: 'registration' | 'verified_list';
-    reason?: 'not_found' | 'pending' | 'rejected' | 'error';
+    reason?: 'not_found' | 'pending' | 'rejected' | 'quota_exceeded' | 'error';
   }>;
   checkRegistrationCooldownOnServer: (username: string, password: string) => Promise<{
     allowed: boolean;
@@ -117,7 +119,7 @@ interface AppContextType {
   verifyReferralCodeOnServer: (code: string) => Promise<{
     valid: boolean;
     canonicalCode?: string;
-    reason?: 'empty' | 'not_found' | 'inactive' | 'no_codes_configured' | 'error';
+    reason?: 'empty' | 'not_found' | 'inactive' | 'no_codes_configured' | 'quota_exceeded' | 'error';
   }>;
 
   affiliateAgents: AffiliateAgent[];
@@ -135,8 +137,9 @@ interface AppContextType {
     success: boolean;
     agent?: AffiliateAgent;
     isCodeActive?: boolean;
-    reason?: 'empty' | 'not_found' | 'invalid_credentials' | 'pending' | 'rejected' | 'error';
+    reason?: 'empty' | 'not_found' | 'invalid_credentials' | 'pending' | 'rejected' | 'quota_exceeded' | 'error';
   }>;
+  getAffiliateRegistrationCount: (referralCode: string) => Promise<number>;
   approveAffiliateAgent: (agentId: string, assignedCode: string) => Promise<{ code: string }>;
   rejectAffiliateAgent: (agentId: string) => Promise<void>;
   resetAffiliateAgentPassword: (agentId: string, newPassword: string) => Promise<void>;
@@ -175,9 +178,53 @@ interface AppContextType {
   getWhatsAppUrlForWithdrawal: (wd: WithdrawalRequest) => string;
   getWhatsAppUrlForRegistration: (reg: UserRegistration) => string;
   activateFullSync: () => void;
+  syncRouteScope: (pathname: string) => void;
+  findRequestByIdOnServer: (id: string) => Promise<
+    | (DepositRequest & { type: 'Deposit' })
+    | (WithdrawalRequest & { type: 'Withdrawal' })
+    | (UserRegistration & { type: 'Registration' })
+    | null
+  >;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+const CACHE_PAYMENT_KEY = 'mbdt_cache_payment_v1';
+const CACHE_REFCODES_KEY = 'mbdt_cache_refcodes_v1';
+const CACHE_TUTORIALS_KEY = 'mbdt_cache_tutorials_v1';
+const CACHE_GAMES_KEY = 'mbdt_cache_games_v1';
+
+function readLocalCache<T>(key: string): T | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalCache(key: string, value: unknown): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err) return false;
+  const code = typeof (err as any)?.code === 'string' ? (err as any).code.toLowerCase() : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('429')
+  );
+}
 
 const DEFAULT_TUTORIALS: TutorialVideo[] = [
   {
@@ -211,23 +258,55 @@ const DEFAULT_TUTORIALS: TutorialVideo[] = [
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [isAdmin, setIsAdmin] = useState(false);
-  const [fullSyncEnabled, setFullSyncEnabled] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    const p = window.location.pathname;
-    return p !== '/' && p !== '/index.html';
-  });
-  const activateFullSync = React.useCallback(() => {
-    setFullSyncEnabled(true);
+  const [currentRoutePath, setCurrentRoutePath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const syncRouteScope = React.useCallback((pathname: string) => {
+    setCurrentRoutePath(pathname || '/');
   }, []);
+  const activateFullSync = React.useCallback(() => {
+    // Route-scoped sync is managed automatically via syncRouteScope & isAdmin
+  }, []);
+
+  const isTutorialsRoute = currentRoutePath === '/how-it-works';
+  const isAffiliateOrRegisterRoute =
+    currentRoutePath === '/register' ||
+    currentRoutePath.startsWith('/register/') ||
+    (currentRoutePath !== '/' &&
+      !currentRoutePath.startsWith('/admin') &&
+      !currentRoutePath.startsWith('/deposit') &&
+      !currentRoutePath.startsWith('/withdraw') &&
+      !currentRoutePath.startsWith('/status') &&
+      !currentRoutePath.startsWith('/profile') &&
+      !currentRoutePath.startsWith('/how-it-works') &&
+      !currentRoutePath.startsWith('/contact') &&
+      !currentRoutePath.startsWith('/terms') &&
+      !currentRoutePath.startsWith('/privacy') &&
+      !currentRoutePath.startsWith('/rules') &&
+      !currentRoutePath.startsWith('/casino-rules') &&
+      !currentRoutePath.startsWith('/kyc') &&
+      !currentRoutePath.startsWith('/responsible-gaming') &&
+      !currentRoutePath.startsWith('/about') &&
+      !currentRoutePath.startsWith('/self-exclusion') &&
+      !currentRoutePath.startsWith('/underage-policy'));
   
   const [deposits, setDeposits] = useState<DepositRequest[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [registrations, setRegistrations] = useState<UserRegistration[]>([]);
   const [verifiedUsers, setVerifiedUsers] = useState<VerifiedUser[]>([]);
-  const [referralCodes, setReferralCodes] = useState<ReferralCode[]>([]);
+  const [referralCodes, setReferralCodes] = useState<ReferralCode[]>(() => {
+    const cached = readLocalCache<ReferralCode[]>(CACHE_REFCODES_KEY);
+    return Array.isArray(cached) ? cached : [];
+  });
   const [affiliateAgents, setAffiliateAgents] = useState<AffiliateAgent[]>([]);
-  const [tutorials, setTutorials] = useState<TutorialVideo[]>(DEFAULT_TUTORIALS);
-  const [games, setGames] = useState<ManagedGame[]>(DEFAULT_MANAGED_GAMES);
+  const [tutorials, setTutorials] = useState<TutorialVideo[]>(() => {
+    const cached = readLocalCache<TutorialVideo[]>(CACHE_TUTORIALS_KEY);
+    return Array.isArray(cached) && cached.length > 0 ? cached : DEFAULT_TUTORIALS;
+  });
+  const [games, setGames] = useState<ManagedGame[]>(() => {
+    const cached = readLocalCache<ManagedGame[]>(CACHE_GAMES_KEY);
+    return Array.isArray(cached) && cached.length > 0 ? cached : DEFAULT_MANAGED_GAMES;
+  });
 
   const [ntfySettings, setNtfySettings] = useState<NtfySettings>({
     enabled: false,
@@ -235,43 +314,46 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     serverUrl: DEFAULT_NTFY_SERVER_URL
   });
 
-  const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>({
-    paymentMethod: CONFIG.DEFAULT_PAYMENT_METHOD,
-    paymentNumber: CONFIG.DEFAULT_PAYMENT_NUMBER,
-    accountType: CONFIG.DEFAULT_ACCOUNT_TYPE,
-    minimumDeposit: CONFIG.DEFAULT_MINIMUM_DEPOSIT,
-    maximumDeposit: CONFIG.DEFAULT_MAXIMUM_DEPOSIT,
-    // Dedicated Gateway Defaults
-    bkashNumber: CONFIG.DEFAULT_PAYMENT_NUMBER || '01700000000',
-    bkashType: 'Personal',
-    bkashActive: true,
-    nagadNumber: '01600000000',
-    nagadType: 'Personal',
-    nagadActive: true,
-    rocketNumber: '01900000000',
-    rocketType: 'Agent',
-    rocketActive: true,
-    upayNumber: '01800000000',
-    upayType: 'Personal',
-    upayActive: true,
-    bankNumber: '1234-5678-9012-3456',
-    bankType: 'Current Account',
-    bankName: 'Dutch Bangla Bank',
-    bankBranch: 'Gulshan Branch',
-    bankAccountName: '11XBDT Services',
-    bankActive: true,
-    whatsappNumber: CONFIG.CONTACT_NUMBER,
-    supportWhatsappNumber: CONFIG.CONTACT_NUMBER,
-    mainSiteUrl: CONFIG.MAIN_SITE_URL,
-    newsTickerText: 'দীর্ঘ সময়ের জন্য বিশ্বাস যোগ্য সাইট 11xbdt.live ✅ দ্রুত ও নিরাপদ ডিপোজিট এবং উইথড্র সেবা ২৪/৭ চালু রয়েছে • যেকোনো সহায়তার জন্য অফিসিয়াল হোয়াটসঅ্যাপ সাপোর্টে যোগাযোগ করুন।',
-    homeBanners: ['', '', '', '', ''],
-    instructions: "টাকা পাঠানোর আগে অনুগ্রহ করে পেমেন্ট নম্বরটি সতর্কতার সাথে যাচাই করে নিন। সেন্ড মানি করে পেমেন্ট সম্পন্ন করার পর নিচে আপনার ট্রানজেকশন তথ্য সাবমিট করুন।",
-    depositBannerUrl: '',
-    depositPageTitle: 'Payment Instructions',
-    depositNoticeText: 'টাকা পাঠানোর আগে পেমেন্ট নাম্বারটি সতর্কতার সাথে যাচাই করুন। সেন্ড মানি করে পেমেন্ট সম্পন্ন করার পর, যাচাইকরণের জন্য নিচে আপনার লেনদেনের তথ্য জমা দিন।',
-    withdrawBannerUrl: '',
-    withdrawPageTitle: 'Submit Withdrawal Request',
-    withdrawInstructions: 'আপনার একাউন্ট থেকে টাকা উত্তোলনের জন্য নিচের ফর্মটি সঠিক তথ্য দিয়ে পূরণ করে সাবমিট করুন।'
+  const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>(() => {
+    const defaults: PaymentSettings = {
+      paymentMethod: CONFIG.DEFAULT_PAYMENT_METHOD,
+      paymentNumber: CONFIG.DEFAULT_PAYMENT_NUMBER,
+      accountType: CONFIG.DEFAULT_ACCOUNT_TYPE,
+      minimumDeposit: CONFIG.DEFAULT_MINIMUM_DEPOSIT,
+      maximumDeposit: CONFIG.DEFAULT_MAXIMUM_DEPOSIT,
+      bkashNumber: CONFIG.DEFAULT_PAYMENT_NUMBER || '01700000000',
+      bkashType: 'Personal',
+      bkashActive: true,
+      nagadNumber: '01600000000',
+      nagadType: 'Personal',
+      nagadActive: true,
+      rocketNumber: '01900000000',
+      rocketType: 'Agent',
+      rocketActive: true,
+      upayNumber: '01800000000',
+      upayType: 'Personal',
+      upayActive: true,
+      bankNumber: '1234-5678-9012-3456',
+      bankType: 'Current Account',
+      bankName: 'Dutch Bangla Bank',
+      bankBranch: 'Gulshan Branch',
+      bankAccountName: '11XBDT Services',
+      bankActive: true,
+      whatsappNumber: CONFIG.CONTACT_NUMBER,
+      supportWhatsappNumber: CONFIG.CONTACT_NUMBER,
+      mainSiteUrl: CONFIG.MAIN_SITE_URL,
+      newsTickerText: 'দীর্ঘ সময়ের জন্য বিশ্বাস যোগ্য সাইট 11xbdt.live ✅ দ্রুত ও নিরাপদ ডিপোজিট এবং উইথড্র সেবা ২৪/৭ চালু রয়েছে • যেকোনো সহায়তার জন্য অফিসিয়াল হোয়াটসঅ্যাপ সাপোর্টে যোগাযোগ করুন।',
+      homeBanners: ['', '', '', '', ''],
+      instructions: "টাকা পাঠানোর আগে অনুগ্রহ করে পেমেন্ট নম্বরটি সতর্কতার সাথে যাচাই করে নিন। সেন্ড মানি করে পেমেন্ট সম্পন্ন করার পর নিচে আপনার ট্রানজেকশন তথ্য সাবমিট করুন।",
+      depositBannerUrl: '',
+      depositPageTitle: 'Payment Instructions',
+      depositNoticeText: 'টাকা পাঠানোর আগে পেমেন্ট নাম্বারটি সতর্কতার সাথে যাচাই করুন। সেন্ড মানি করে পেমেন্ট সম্পন্ন করার পর, যাচাইকরণের জন্য নিচে আপনার লেনদেনের তথ্য জমা দিন।',
+      withdrawBannerUrl: '',
+      withdrawPageTitle: 'Submit Withdrawal Request',
+      withdrawInstructions: 'আপনার একাউন্ট থেকে টাকা উত্তোলনের জন্য নিচের ফর্মটি সঠিক তথ্য দিয়ে পূরণ করে সাবমিট করুন।'
+    };
+    const cached = readLocalCache<Partial<PaymentSettings>>(CACHE_PAYMENT_KEY);
+    return cached ? { ...defaults, ...cached } : defaults;
   });
 
   const rawSupportPhone = paymentSettings.supportWhatsappNumber || paymentSettings.whatsappNumber || CONFIG.CONTACT_NUMBER;
@@ -281,9 +363,68 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const targetWhatsApp = paymentSettings.whatsappNumber || CONFIG.CONTACT_NUMBER;
 
-  // 1. Subscribe to Deposits from Firestore (deferred off homepage)
+  // 0. Hydrate public Payment Settings & Referral Codes once via server-cached endpoint (0 client Firestore reads on cache hit)
   useEffect(() => {
-    if (!fullSyncEnabled) return;
+    let active = true;
+    const loadPublicSettings = async () => {
+      try {
+        const res = await fetch('/api/public-settings', { cache: 'default' });
+        if (res.ok) {
+          const json = (await res.json()) as {
+            paymentSettings?: Partial<PaymentSettings> | null;
+            referralCodes?: ReferralCode[] | null;
+          };
+          if (!active) return;
+          if (json.paymentSettings && Object.keys(json.paymentSettings).length > 0) {
+            const p = json.paymentSettings;
+            setPaymentSettings((prev) => {
+              const next: PaymentSettings = {
+                ...prev,
+                ...p,
+                logoUrl: p.logoVersion === 'v2_11xbdt' ? (p.logoUrl || '') : '',
+                logoVersion: p.logoVersion || '',
+              };
+              writeLocalCache(CACHE_PAYMENT_KEY, next);
+              return next;
+            });
+          }
+          if (Array.isArray(json.referralCodes) && json.referralCodes.length > 0) {
+            setReferralCodes(json.referralCodes);
+            writeLocalCache(CACHE_REFCODES_KEY, json.referralCodes);
+          }
+          return;
+        }
+      } catch {
+        // Fallback to single Firestore doc read on non-Express environments
+      }
+      try {
+        const snap = await getDoc(doc(db, 'settings', 'payment'));
+        if (active && snap.exists()) {
+          const data = snap.data() as PaymentSettings;
+          setPaymentSettings((prev) => {
+            const next: PaymentSettings = {
+              ...prev,
+              ...data,
+              logoUrl: data.logoVersion === 'v2_11xbdt' ? (data.logoUrl || '') : '',
+              logoVersion: data.logoVersion || '',
+            };
+            writeLocalCache(CACHE_PAYMENT_KEY, next);
+            return next;
+          });
+        }
+      } catch (e) {
+        console.warn('Firestore payment settings notice:', e);
+      }
+    };
+    void loadPublicSettings();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 1. Admin-only real-time Deposits subscription
+  useEffect(() => {
+    if (!isAdmin) return;
     try {
       const q = query(collection(db, 'deposits'), orderBy('date', 'desc'));
       const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -299,11 +440,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore deposits init error:', e);
     }
-  }, [fullSyncEnabled]);
+  }, [isAdmin]);
 
-  // 2. Subscribe to Withdrawals from Firestore (deferred off homepage)
+  // 2. Admin-only real-time Withdrawals subscription
   useEffect(() => {
-    if (!fullSyncEnabled) return;
+    if (!isAdmin) return;
     try {
       const q = query(collection(db, 'withdrawals'), orderBy('date', 'desc'));
       const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -319,11 +460,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore withdrawals init error:', e);
     }
-  }, [fullSyncEnabled]);
+  }, [isAdmin]);
 
-  // 3. Subscribe to Registrations from Firestore (deferred off homepage)
+  // 3. Admin-only real-time Registrations subscription
   useEffect(() => {
-    if (!fullSyncEnabled) return;
+    if (!isAdmin) return;
     try {
       const q = query(collection(db, 'registrations'), orderBy('date', 'desc'));
       const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -339,21 +480,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore registrations init error:', e);
     }
-  }, [fullSyncEnabled]);
+  }, [isAdmin]);
 
-  // 4. Subscribe to Payment Settings from Firestore
+  // 4. Admin-only live Payment Settings subscription
   useEffect(() => {
+    if (!isAdmin) return;
     try {
       const settingsDocRef = doc(db, 'settings', 'payment');
       const unsubscribe = onSnapshot(settingsDocRef, (docSnap) => {
         if (docSnap.exists()) {
           const data = docSnap.data() as PaymentSettings;
-          setPaymentSettings(prev => ({
-            ...prev,
-            ...data,
-            logoUrl: data.logoVersion === 'v2_11xbdt' ? (data.logoUrl || '') : '',
-            logoVersion: data.logoVersion || ''
-          }));
+          setPaymentSettings(prev => {
+            const next: PaymentSettings = {
+              ...prev,
+              ...data,
+              logoUrl: data.logoVersion === 'v2_11xbdt' ? (data.logoUrl || '') : '',
+              logoVersion: data.logoVersion || ''
+            };
+            writeLocalCache(CACHE_PAYMENT_KEY, next);
+            return next;
+          });
         }
       }, (error) => {
         console.warn('Firestore payment settings notice:', error);
@@ -362,10 +508,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore settings init error:', e);
     }
-  }, []);
+  }, [isAdmin]);
 
-  // 4b. Subscribe to Secret ntfy Push Settings from Firestore
+  // 4b. Admin-only live Secret ntfy Push Settings subscription (public submits fetch once on demand)
   useEffect(() => {
+    if (!isAdmin) return;
     try {
       const ntfyDocRef = doc(db, 'settings', 'ntfy_push');
       const unsubscribe = onSnapshot(ntfyDocRef, (docSnap) => {
@@ -384,11 +531,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore ntfy settings init error:', e);
     }
-  }, []);
+  }, [isAdmin]);
 
-  // 5. Subscribe to Tutorials from Firestore (deferred off homepage)
+  // 5. Tutorials loader (only on /how-it-works or Admin)
   useEffect(() => {
-    if (!fullSyncEnabled) return;
+    if (!isAdmin && !isTutorialsRoute) return;
+    if (!isAdmin) {
+      void getDoc(doc(db, 'settings', 'tutorials'))
+        .then((docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data();
+            if (Array.isArray(data.videos) && data.videos.length > 0) {
+              setTutorials(data.videos);
+              writeLocalCache(CACHE_TUTORIALS_KEY, data.videos);
+            }
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     try {
       const tutorialsDocRef = doc(db, 'settings', 'tutorials');
       const unsubscribe = onSnapshot(tutorialsDocRef, (docSnap) => {
@@ -396,6 +557,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           const data = docSnap.data();
           if (Array.isArray(data.videos) && data.videos.length > 0) {
             setTutorials(data.videos);
+            writeLocalCache(CACHE_TUTORIALS_KEY, data.videos);
           }
         }
       }, (error) => {
@@ -405,11 +567,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore tutorials init error:', e);
     }
-  }, [fullSyncEnabled]);
+  }, [isAdmin, isTutorialsRoute]);
 
-  // 6. Subscribe to Verified Users from Firestore (deferred off homepage)
+  // 6. Admin-only Verified Users subscription
   useEffect(() => {
-    if (!fullSyncEnabled) return;
+    if (!isAdmin) return;
     try {
       const q = query(collection(db, 'verified_users'), orderBy('createdAt', 'desc'));
       const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -425,18 +587,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore verified_users init error:', e);
     }
-  }, [fullSyncEnabled]);
+  }, [isAdmin]);
 
-  // 7. Subscribe to Referral Codes from Firestore (settings/referral_codes) (deferred off homepage)
+  // 7. Referral Codes subscription (only on Admin, or single cached fetch on /register & /register/join-affiliate)
   useEffect(() => {
-    if (!fullSyncEnabled) return;
+    if (!isAdmin && !isAffiliateOrRegisterRoute) return;
+    if (!isAdmin) return;
     try {
       const refDoc = doc(db, 'settings', 'referral_codes');
       const unsubscribe = onSnapshot(refDoc, (docSnap) => {
         if (docSnap.exists()) {
           const data = docSnap.data();
           if (Array.isArray(data?.codes)) {
-            setReferralCodes(data.codes as ReferralCode[]);
+            const codes = data.codes as ReferralCode[];
+            setReferralCodes(codes);
+            writeLocalCache(CACHE_REFCODES_KEY, codes);
           } else {
             setReferralCodes([]);
           }
@@ -450,18 +615,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore settings/referral_codes init error:', e);
     }
-  }, [fullSyncEnabled]);
+  }, [isAdmin, isAffiliateOrRegisterRoute]);
 
-  // 8. Subscribe to Games from Firestore (settings/games) (deferred off homepage)
+  // 8. Admin-only Games subscription
   useEffect(() => {
-    if (!fullSyncEnabled) return;
+    if (!isAdmin) return;
     try {
       const gamesDocRef = doc(db, 'settings', 'games');
       const unsubscribe = onSnapshot(gamesDocRef, (docSnap) => {
         if (docSnap.exists()) {
           const data = docSnap.data();
           if (Array.isArray(data?.items)) {
-            setGames(data.items as ManagedGame[]);
+            const items = data.items as ManagedGame[];
+            setGames(items);
+            writeLocalCache(CACHE_GAMES_KEY, items);
           }
         }
       }, (error) => {
@@ -471,11 +638,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore settings/games init error:', e);
     }
-  }, [fullSyncEnabled]);
+  }, [isAdmin]);
 
-  // 9. Subscribe to Affiliate Agents from Firestore (settings/affiliate_agents/items) (deferred off homepage)
+  // 9. Admin-only Affiliate Agents subscription
   useEffect(() => {
-    if (!fullSyncEnabled) return;
+    if (!isAdmin) return;
     try {
       const q = query(
         collection(db, 'settings', 'affiliate_agents', 'items'),
@@ -498,7 +665,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.warn('Firestore affiliate_agents init error:', e);
     }
-  }, [fullSyncEnabled]);
+  }, [isAdmin]);
 
   const logoutAdmin = () => setIsAdmin(false);
 
@@ -522,7 +689,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return { isConfigured: hasValidRecord };
     } catch (err) {
       console.error('Admin setup status check error:', err);
-      return { isConfigured: true, error: true };
+      return { isConfigured: true, error: true, quotaExceeded: isQuotaError(err) };
     }
   };
 
@@ -574,7 +741,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return { valid: false as const, reason: 'invalid_credentials' as const };
     } catch (err) {
       console.error('Admin credentials verification error:', err);
-      return { valid: false as const, reason: 'error' as const };
+      return {
+        valid: false as const,
+        reason: isQuotaError(err) ? ('quota_exceeded' as const) : ('error' as const),
+      };
     }
   };
 
@@ -728,14 +898,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
-    // Fallback server query when registration list in memory is not loaded yet or didn't have a match
+    // Targeted server query (reads 1-3 docs instead of entire collection)
     if ((!refCode || !pwd) && cleanLower) {
       try {
-        const regSnapPromise = getDocsFromServer(collection(db, 'registrations')).catch(() =>
-          getDocs(collection(db, 'registrations'))
+        const regQ = query(
+          collection(db, 'registrations'),
+          where('usernameLower', '==', cleanLower),
+          limit(5)
         );
-        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500));
-        const regSnap = await Promise.race([regSnapPromise, timeoutPromise]);
+        const regSnap = await Promise.race([
+          getDocs(regQ),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+        ]);
         if (regSnap) {
           const fetched: UserRegistration[] = [];
           regSnap.forEach((docSnap) => fetched.push(docSnap.data() as UserRegistration));
@@ -778,6 +952,31 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   };
 
+  const resolveActiveNtfySettings = async (): Promise<NtfySettings> => {
+    if (ntfySettings.enabled && ntfySettings.topic.trim()) {
+      return ntfySettings;
+    }
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'ntfy_push'));
+      if (snap.exists()) {
+        const data = snap.data() as Partial<NtfySettings>;
+        const resolved: NtfySettings = {
+          enabled: Boolean(data.enabled),
+          topic: typeof data.topic === 'string' ? data.topic : '',
+          serverUrl:
+            typeof data.serverUrl === 'string' && data.serverUrl.trim()
+              ? data.serverUrl.trim()
+              : DEFAULT_NTFY_SERVER_URL,
+        };
+        setNtfySettings(resolved);
+        return resolved;
+      }
+    } catch {
+      // Non-blocking
+    }
+    return ntfySettings;
+  };
+
   // Add Deposit
   const addDeposit = async (req: Omit<DepositRequest, 'id' | 'status' | 'date'>): Promise<string> => {
     const id = `DEP-${Math.floor(10000 + Math.random() * 90000)}`;
@@ -798,7 +997,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       console.error('Failed to save deposit to Firestore:', err);
     }
 
-    const userMeta = await resolveNotificationUserMeta(newReq.username);
+    const [userMeta, activeNtfy] = await Promise.all([
+      resolveNotificationUserMeta(newReq.username),
+      resolveActiveNtfySettings(),
+    ]);
 
     // Note: Do not auto-open WhatsApp for deposit; user stays in app to view status
     // Send Telegram Notification
@@ -814,10 +1016,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // Send ntfy Push Notification (multi-device live push)
-    if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
+    if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildDepositNtfyNotification(newReq, userMeta), {
-        topic: ntfySettings.topic,
-        serverUrl: ntfySettings.serverUrl
+        topic: activeNtfy.topic,
+        serverUrl: activeNtfy.serverUrl
       }).catch(err => console.warn('ntfy deposit notification failed:', err));
     }
 
@@ -882,7 +1084,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       console.error('Failed to save withdrawal to Firestore:', err);
     }
 
-    const userMeta = await resolveNotificationUserMeta(newReq.username);
+    const [userMeta, activeNtfy] = await Promise.all([
+      resolveNotificationUserMeta(newReq.username),
+      resolveActiveNtfySettings(),
+    ]);
 
     // Note: Do not auto-open WhatsApp for withdrawal; user stays in app to view status
     // Send Telegram Notification
@@ -898,10 +1103,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // Send ntfy Push Notification (multi-device live push)
-    if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
+    if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildWithdrawalNtfyNotification(newReq, userMeta), {
-        topic: ntfySettings.topic,
-        serverUrl: ntfySettings.serverUrl
+        topic: activeNtfy.topic,
+        serverUrl: activeNtfy.serverUrl
       }).catch(err => console.warn('ntfy withdrawal notification failed:', err));
     }
 
@@ -965,27 +1170,30 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const serverCheck = await Promise.race([
         Promise.all([
-          getDocsFromServer(collection(db, 'registrations')).catch(() => getDocs(collection(db, 'registrations'))),
-          getDocsFromServer(collection(db, 'verified_users')).catch(() => getDocs(collection(db, 'verified_users')))
+          getDocs(
+            query(
+              collection(db, 'registrations'),
+              where('usernameLower', '==', cleanUsernameLower),
+              limit(3)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'verified_users'),
+              where('usernameLower', '==', cleanUsernameLower),
+              limit(1)
+            )
+          )
         ]),
-        new Promise<null>(resolve => setTimeout(() => resolve(null), 5000))
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 4000))
       ]);
       if (serverCheck) {
         const [regSnap, verSnap] = serverCheck;
-        let existsOnServer = false;
-        verSnap.forEach(docSnap => {
-          const data = docSnap.data() as VerifiedUser;
-          if ((data.usernameLower || data.username?.trim().toLowerCase()) === cleanUsernameLower) {
-            existsOnServer = true;
-          }
-        });
+        let existsOnServer = !verSnap.empty;
         if (!existsOnServer) {
           regSnap.forEach(docSnap => {
             const data = docSnap.data() as UserRegistration;
-            if (
-              data.status !== 'Rejected' &&
-              (data.usernameLower || data.username?.trim().toLowerCase()) === cleanUsernameLower
-            ) {
+            if (data.status !== 'Rejected') {
               existsOnServer = true;
             }
           });
@@ -1041,11 +1249,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       console.error('Failed to save registration to Firestore:', err);
     }
 
-    const userMeta = await resolveNotificationUserMeta(
-      newReq.username,
-      newReq.referralCode,
-      newReq.password
-    );
+    const [userMeta, activeNtfy] = await Promise.all([
+      resolveNotificationUserMeta(
+        newReq.username,
+        newReq.referralCode,
+        newReq.password
+      ),
+      resolveActiveNtfySettings(),
+    ]);
 
     // Note: Do not auto-open WhatsApp for registration; user stays on site to view verification progress.
     // Send Telegram Notification
@@ -1061,10 +1272,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // Send ntfy Push Notification (multi-device live push)
-    if (ntfySettings?.enabled && ntfySettings?.topic?.trim()) {
+    if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildRegistrationNtfyNotification(newReq, userMeta), {
-        topic: ntfySettings.topic,
-        serverUrl: ntfySettings.serverUrl
+        topic: activeNtfy.topic,
+        serverUrl: activeNtfy.serverUrl
       }).catch(err => console.warn('ntfy registration notification failed:', err));
     }
 
@@ -1129,8 +1340,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       Object.entries(settings).filter(([, value]) => value !== undefined)
     ) as PaymentSettings;
     setPaymentSettings(sanitized);
+    writeLocalCache(CACHE_PAYMENT_KEY, sanitized);
     try {
       await setDoc(doc(db, 'settings', 'payment'), sanitized, { merge: true });
+      fetch('/api/invalidate-public-settings', { method: 'POST' }).catch(() => {});
     } catch (err) {
       console.error('Failed to update payment settings in Firestore:', err);
       throw err;
@@ -1156,6 +1369,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Tutorials Management
   const saveTutorials = async (videos: TutorialVideo[]) => {
     setTutorials(videos);
+    writeLocalCache(CACHE_TUTORIALS_KEY, videos);
     try {
       await setDoc(doc(db, 'settings', 'tutorials'), {
         videos,
@@ -1198,6 +1412,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ) as ManagedGame
     );
     setGames(sanitized);
+    writeLocalCache(CACHE_GAMES_KEY, sanitized);
     try {
       await setDoc(doc(db, 'settings', 'games'), {
         items: sanitized,
@@ -1276,7 +1491,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     await deleteDoc(doc(db, 'verified_users', id));
   };
 
-  // Authoritative Server Username Verification for Deposit Page
+  // Authoritative Targeted Username Verification for Deposit Page (reads 1-2 docs instead of whole DB)
   const verifyUsernameOnServer = async (rawUsername: string) => {
     const clean = rawUsername.trim();
     const targetLower = clean.toLowerCase();
@@ -1285,46 +1500,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     try {
-      // 1. Check verified_users collection directly from Firestore server
-      let serverVerifiedSnap;
-      try {
-        serverVerifiedSnap = await getDocsFromServer(collection(db, 'verified_users'));
-      } catch {
-        serverVerifiedSnap = await getDocs(collection(db, 'verified_users'));
+      // 1. Targeted query in verified_users
+      const verSnap = await getDocs(
+        query(collection(db, 'verified_users'), where('usernameLower', '==', targetLower), limit(1))
+      );
+      if (!verSnap.empty) {
+        const data = verSnap.docs[0].data() as VerifiedUser;
+        return {
+          verified: true as const,
+          canonicalUsername: data.username,
+          source: 'verified_list' as const
+        };
       }
 
-      for (const docSnap of serverVerifiedSnap.docs) {
-        const data = docSnap.data() as VerifiedUser;
-        if (
-          (data.usernameLower && data.usernameLower === targetLower) ||
-          (data.username && data.username.trim().toLowerCase() === targetLower)
-        ) {
-          return {
-            verified: true as const,
-            canonicalUsername: data.username,
-            source: 'verified_list' as const
-          };
-        }
-      }
-
-      // 2. Check registrations collection directly from Firestore server
-      let serverRegSnap;
-      try {
-        serverRegSnap = await getDocsFromServer(collection(db, 'registrations'));
-      } catch {
-        serverRegSnap = await getDocs(collection(db, 'registrations'));
-      }
-
+      // 2. Targeted query in registrations
+      const regSnap = await getDocs(
+        query(collection(db, 'registrations'), where('usernameLower', '==', targetLower), limit(5))
+      );
       const matchedRegs: UserRegistration[] = [];
-      for (const docSnap of serverRegSnap.docs) {
-        const data = docSnap.data() as UserRegistration;
-        if (
-          (data.usernameLower && data.usernameLower === targetLower) ||
-          (data.username && data.username.trim().toLowerCase() === targetLower)
-        ) {
-          matchedRegs.push(data);
-        }
-      }
+      regSnap.forEach((docSnap) => matchedRegs.push(docSnap.data() as UserRegistration));
 
       if (matchedRegs.length > 0) {
         const approvedReg = matchedRegs.find(r => r.status === 'Approved');
@@ -1345,7 +1539,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return { verified: false as const, reason: 'not_found' as const };
     } catch (err) {
       console.error('Server username verification error:', err);
-      // Fallback check against active real-time state if direct server read fails unexpectedly
       const localVerified = verifiedUsers.find(u => u.usernameLower === targetLower);
       if (localVerified) {
         return { verified: true as const, canonicalUsername: localVerified.username, source: 'verified_list' as const };
@@ -1362,11 +1555,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           reason: (hasPending ? 'pending' : 'rejected') as 'pending' | 'rejected'
         };
       }
-      return { verified: false as const, reason: 'error' as const };
+      return {
+        verified: false as const,
+        reason: isQuotaError(err) ? ('quota_exceeded' as const) : ('error' as const),
+      };
     }
   };
 
-  // Authoritative Server Password Verification for Withdraw Page
+  // Authoritative Targeted Password Verification for Withdraw Page (reads 1-5 docs instead of whole DB)
   const verifyPasswordOnServer = async (rawPassword: string) => {
     const trimmed = rawPassword.trim();
     if (trimmed.length < 2) {
@@ -1379,20 +1575,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
 
     try {
-      // 1. Check registrations collection directly from Firestore server
-      let serverRegSnap;
-      try {
-        serverRegSnap = await getDocsFromServer(collection(db, 'registrations'));
-      } catch {
-        serverRegSnap = await getDocs(collection(db, 'registrations'));
+      const regQueries = [
+        getDocs(query(collection(db, 'registrations'), where('password', '==', rawPassword), limit(10)))
+      ];
+      if (trimmed !== rawPassword) {
+        regQueries.push(
+          getDocs(query(collection(db, 'registrations'), where('password', '==', trimmed), limit(10)))
+        );
       }
+      const regSnaps = await Promise.all(regQueries);
 
       const matchedRegs: UserRegistration[] = [];
-      for (const docSnap of serverRegSnap.docs) {
-        const data = docSnap.data() as UserRegistration;
-        if (matchesPassword(data.password)) {
-          matchedRegs.push(data);
-        }
+      const seenIds = new Set<string>();
+      for (const snap of regSnaps) {
+        snap.forEach((docSnap) => {
+          if (!seenIds.has(docSnap.id)) {
+            seenIds.add(docSnap.id);
+            matchedRegs.push(docSnap.data() as UserRegistration);
+          }
+        });
       }
 
       if (matchedRegs.length > 0) {
@@ -1415,24 +1616,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         };
       }
 
-      // 2. Also check verified_users in case a password is attached there
-      let serverVerifiedSnap;
-      try {
-        serverVerifiedSnap = await getDocsFromServer(collection(db, 'verified_users'));
-      } catch {
-        serverVerifiedSnap = await getDocs(collection(db, 'verified_users'));
-      }
-
-      for (const docSnap of serverVerifiedSnap.docs) {
-        const data = docSnap.data() as VerifiedUser;
-        if (matchesPassword(data.password)) {
-          return {
-            verified: true as const,
-            matchedUsername: data.username,
-            multipleMatches: false,
-            source: 'verified_list' as const
-          };
-        }
+      // 2. Targeted check in verified_users if password is attached
+      const verSnap = await getDocs(
+        query(collection(db, 'verified_users'), where('password', '==', trimmed), limit(3))
+      );
+      if (!verSnap.empty) {
+        const data = verSnap.docs[0].data() as VerifiedUser;
+        return {
+          verified: true as const,
+          matchedUsername: data.username,
+          multipleMatches: false,
+          source: 'verified_list' as const
+        };
       }
 
       return { verified: false as const, reason: 'not_found' as const };
@@ -1467,11 +1662,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           source: 'verified_list' as const
         };
       }
-      return { verified: false as const, reason: 'error' as const };
+      return {
+        verified: false as const,
+        reason: isQuotaError(err) ? ('quota_exceeded' as const) : ('error' as const),
+      };
     }
   };
 
-  // Authoritative Permanent Duplicate Username Check + 5-Minute Password Cooldown for Registration Page
+  // Authoritative Targeted Duplicate Username Check + 5-Minute Password Cooldown for Registration Page
   const checkRegistrationCooldownOnServer = async (rawUsername: string, rawPassword: string) => {
     const COOLDOWN_MS = 5 * 60 * 1000;
     const now = Date.now();
@@ -1548,29 +1746,61 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
-    // 3. Check latest Firestore registrations & verified_users directly from server
+    // 3. Targeted server queries (reads 1-3 matching docs instead of whole DB)
     try {
-      const serverPromise = Promise.all([
-        getDocsFromServer(collection(db, 'registrations')).catch(() =>
-          getDocs(collection(db, 'registrations'))
-        ),
-        getDocsFromServer(collection(db, 'verified_users')).catch(() =>
-          getDocs(collection(db, 'verified_users'))
-        )
-      ]);
-      const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 8000));
-      const snaps = await Promise.race([serverPromise, timeoutPromise]);
-      if (snaps) {
-        const [regSnap, verSnap] = snaps;
-        for (const docSnap of verSnap.docs) {
-          const data = docSnap.data() as VerifiedUser;
-          if (isUsernameMatch(data.username, data.usernameLower)) {
-            permanentUsernameTaken = true;
+      const queries: Array<Promise<any>> = [];
+      if (targetUsernameLower) {
+        queries.push(
+          getDocs(
+            query(
+              collection(db, 'registrations'),
+              where('usernameLower', '==', targetUsernameLower),
+              limit(5)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'verified_users'),
+              where('usernameLower', '==', targetUsernameLower),
+              limit(1)
+            )
+          )
+        );
+      }
+      if (trimmedPassword) {
+        queries.push(
+          getDocs(
+            query(
+              collection(db, 'registrations'),
+              where('password', '==', rawPassword),
+              limit(5)
+            )
+          )
+        );
+      }
+      if (queries.length > 0) {
+        const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 5000));
+        const snaps = await Promise.race([Promise.all(queries), timeoutPromise]);
+        if (snaps) {
+          let idx = 0;
+          if (targetUsernameLower) {
+            const regUserSnap = snaps[idx++];
+            const verUserSnap = snaps[idx++];
+            if (verUserSnap && !verUserSnap.empty) {
+              permanentUsernameTaken = true;
+            }
+            regUserSnap?.forEach((docSnap: any) => {
+              const data = docSnap.data() as UserRegistration;
+              considerRecord(data.username, data.usernameLower, data.password, data.date, data.status, false);
+            });
           }
-        }
-        for (const docSnap of regSnap.docs) {
-          const data = docSnap.data() as UserRegistration;
-          considerRecord(data.username, data.usernameLower, data.password, data.date, data.status, false);
+          if (trimmedPassword) {
+            const regPwdSnap = snaps[idx++];
+            regPwdSnap?.forEach((docSnap: any) => {
+              const data = docSnap.data() as UserRegistration;
+              considerRecord(data.username, data.usernameLower, data.password, data.date, data.status, false);
+            });
+          }
         }
       }
     } catch (err) {
@@ -1614,6 +1844,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Referral Codes Management (Admin Whitelist persisted in settings/referral_codes)
   const fetchLatestReferralCodes = async (): Promise<ReferralCode[]> => {
     try {
+      const cachedRes = await fetch('/api/public-settings', { cache: 'default' }).catch(() => null);
+      if (cachedRes?.ok) {
+        const json = (await cachedRes.json().catch(() => null)) as {
+          referralCodes?: ReferralCode[] | null;
+        } | null;
+        if (json && Array.isArray(json.referralCodes) && json.referralCodes.length > 0) {
+          writeLocalCache(CACHE_REFCODES_KEY, json.referralCodes);
+          return json.referralCodes;
+        }
+      }
+    } catch {
+      // Fall through to direct doc read
+    }
+    try {
       const refDoc = doc(db, 'settings', 'referral_codes');
       let snap;
       try {
@@ -1622,7 +1866,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         snap = await getDoc(refDoc);
       }
       if (snap.exists() && Array.isArray(snap.data()?.codes)) {
-        return snap.data().codes as ReferralCode[];
+        const codes = snap.data().codes as ReferralCode[];
+        writeLocalCache(CACHE_REFCODES_KEY, codes);
+        return codes;
       }
       return [];
     } catch {
@@ -1633,11 +1879,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const persistReferralCodes = async (nextCodes: ReferralCode[]) => {
     const prevCodes = referralCodes;
     setReferralCodes(nextCodes);
+    writeLocalCache(CACHE_REFCODES_KEY, nextCodes);
     try {
       await setDoc(doc(db, 'settings', 'referral_codes'), {
         codes: nextCodes,
         updatedAt: new Date().toISOString()
       });
+      fetch('/api/invalidate-public-settings', { method: 'POST' }).catch(() => {});
     } catch (err) {
       setReferralCodes(prevCodes);
       console.error('Failed to persist referral codes to Firestore:', err);
@@ -1719,24 +1967,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return { valid: false as const, reason: 'empty' as const };
     }
 
-    try {
-      const refDoc = doc(db, 'settings', 'referral_codes');
-      let snap;
-      try {
-        snap = await getDocFromServer(refDoc);
-      } catch {
-        snap = await getDoc(refDoc);
-      }
-
-      const list: ReferralCode[] =
-        snap.exists() && Array.isArray(snap.data()?.codes)
-          ? (snap.data().codes as ReferralCode[])
-          : [];
-
+    const matchAgainstList = (list: ReferralCode[]) => {
       if (list.length === 0) {
         return { valid: false as const, reason: 'no_codes_configured' as const };
       }
-
       const match = list.find(
         data => (data.codeLower || data.code || '').trim().toLowerCase() === targetLower
       );
@@ -1746,35 +1980,54 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
         return { valid: true as const, canonicalCode: match.code };
       }
-
       return { valid: false as const, reason: 'not_found' as const };
+    };
+
+    // 1. Try server-cached /api/public-settings first (0 client Firestore reads)
+    try {
+      const res = await fetch('/api/public-settings', { cache: 'default' });
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as {
+          referralCodes?: ReferralCode[] | null;
+        } | null;
+        if (json && Array.isArray(json.referralCodes) && json.referralCodes.length > 0) {
+          setReferralCodes(json.referralCodes);
+          writeLocalCache(CACHE_REFCODES_KEY, json.referralCodes);
+          return matchAgainstList(json.referralCodes);
+        }
+      }
+    } catch {
+      // Fall through to Firestore doc lookup
+    }
+
+    // 2. Direct single-doc Firestore lookup
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'referral_codes'));
+      const list: ReferralCode[] =
+        snap.exists() && Array.isArray(snap.data()?.codes)
+          ? (snap.data().codes as ReferralCode[])
+          : [];
+      if (list.length > 0) {
+        setReferralCodes(list);
+        writeLocalCache(CACHE_REFCODES_KEY, list);
+      }
+      return matchAgainstList(list);
     } catch (err) {
       console.error('Server referral code verification error:', err);
       if (referralCodes.length === 0) {
-        return { valid: false as const, reason: 'error' as const };
+        return {
+          valid: false as const,
+          reason: isQuotaError(err) ? ('quota_exceeded' as const) : ('error' as const),
+        };
       }
-      const match = referralCodes.find(
-        c => (c.codeLower || c.code.trim().toLowerCase()) === targetLower
-      );
-      if (match) {
-        if (match.isActive === false) {
-          return { valid: false as const, reason: 'inactive' as const };
-        }
-        return { valid: true as const, canonicalCode: match.code };
-      }
-      return { valid: false as const, reason: 'not_found' as const };
+      return matchAgainstList(referralCodes);
     }
   };
 
   // Affiliate Agents Management (settings/affiliate_agents/items/{agentId})
   const fetchAllAffiliateAgentsFromServer = async (): Promise<AffiliateAgent[]> => {
     const colRef = collection(db, 'settings', 'affiliate_agents', 'items');
-    let snap;
-    try {
-      snap = await getDocsFromServer(colRef);
-    } catch {
-      snap = await getDocs(colRef);
-    }
+    const snap = await getDocs(colRef);
     const list: AffiliateAgent[] = [];
     snap.forEach((docSnap) => list.push(docSnap.data() as AffiliateAgent));
     list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -1920,14 +2173,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     try {
-      const [agentsList, codesList] = await Promise.all([
-        fetchAllAffiliateAgentsFromServer(),
-        fetchLatestReferralCodes(),
+      // Targeted query for just this agent (reads 1 doc instead of entire agent list)
+      const [agentSnap, codesList] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'settings', 'affiliate_agents', 'items'),
+            where('agentNameLower', '==', targetLower),
+            limit(5)
+          )
+        ),
+        referralCodes.length > 0 ? Promise.resolve(referralCodes) : fetchLatestReferralCodes(),
       ]);
 
-      const matches = agentsList.filter(
-        (a) => (a.agentNameLower || a.agentName.trim().toLowerCase()) === targetLower
-      );
+      const matches: AffiliateAgent[] = [];
+      agentSnap.forEach((docSnap) => matches.push(docSnap.data() as AffiliateAgent));
       if (matches.length === 0) {
         return { success: false as const, reason: 'not_found' as const };
       }
@@ -1982,8 +2241,69 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       };
     } catch (err) {
       console.error('Affiliate agent login error:', err);
-      return { success: false as const, reason: 'error' as const };
+      return {
+        success: false as const,
+        reason: isQuotaError(err) ? ('quota_exceeded' as const) : ('error' as const),
+      };
     }
+  };
+
+  const getAffiliateRegistrationCount = async (referralCode: string): Promise<number> => {
+    const clean = referralCode.trim();
+    if (!clean) return 0;
+    try {
+      const snap = await getCountFromServer(
+        query(collection(db, 'registrations'), where('referralCode', '==', clean))
+      );
+      return snap.data().count || 0;
+    } catch {
+      return registrations.filter(
+        (r) => (r.referralCode || '').trim().toLowerCase() === clean.toLowerCase()
+      ).length;
+    }
+  };
+
+  const findRequestByIdOnServer = async (rawId: string) => {
+    const cleanId = rawId.trim().toUpperCase();
+    if (!cleanId) return null;
+
+    if (cleanId.startsWith('DEP-')) {
+      const localDep = deposits.find((d) => d.id === cleanId);
+      if (localDep) return { ...localDep, type: 'Deposit' as const };
+      try {
+        const snap = await getDoc(doc(db, 'deposits', cleanId));
+        if (snap.exists()) return { ...(snap.data() as DepositRequest), type: 'Deposit' as const };
+      } catch {
+        // Ignore error
+      }
+      return null;
+    }
+
+    if (cleanId.startsWith('WD-')) {
+      const localWd = withdrawals.find((w) => w.id === cleanId);
+      if (localWd) return { ...localWd, type: 'Withdrawal' as const };
+      try {
+        const snap = await getDoc(doc(db, 'withdrawals', cleanId));
+        if (snap.exists()) return { ...(snap.data() as WithdrawalRequest), type: 'Withdrawal' as const };
+      } catch {
+        // Ignore error
+      }
+      return null;
+    }
+
+    if (cleanId.startsWith('REG-')) {
+      const localReg = registrations.find((r) => r.id === cleanId);
+      if (localReg) return { ...localReg, type: 'Registration' as const };
+      try {
+        const snap = await getDoc(doc(db, 'registrations', cleanId));
+        if (snap.exists()) return { ...(snap.data() as UserRegistration), type: 'Registration' as const };
+      } catch {
+        // Ignore error
+      }
+      return null;
+    }
+
+    return null;
   };
 
   const approveAffiliateAgent = async (
@@ -2265,7 +2585,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       registrations, addRegistration, updateRegistrationStatus, deleteRegistration, deleteAllUserHistoryByUsername,
       verifiedUsers, addVerifiedUser, addMultipleVerifiedUsers, deleteVerifiedUser, verifyUsernameOnServer, verifyPasswordOnServer, checkRegistrationCooldownOnServer,
       referralCodes, addReferralCode, addMultipleReferralCodes, toggleReferralCodeStatus, deleteReferralCode, verifyReferralCodeOnServer,
-      affiliateAgents, submitAffiliateApplication, loginAffiliateAgentOnServer, approveAffiliateAgent, rejectAffiliateAgent, resetAffiliateAgentPassword, createOrAttachAgentForReferralCode, deleteAffiliateAgent,
+      affiliateAgents, submitAffiliateApplication, loginAffiliateAgentOnServer, getAffiliateRegistrationCount, approveAffiliateAgent, rejectAffiliateAgent, resetAffiliateAgentPassword, createOrAttachAgentForReferralCode, deleteAffiliateAgent,
       paymentSettings, updatePaymentSettings,
       ntfySettings, updateNtfySettings,
       tutorials, saveTutorials, addTutorial, updateTutorial, deleteTutorial,
@@ -2275,7 +2595,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       getWhatsAppUrlForDeposit,
       getWhatsAppUrlForWithdrawal,
       getWhatsAppUrlForRegistration,
-      activateFullSync
+      activateFullSync,
+      syncRouteScope,
+      findRequestByIdOnServer
     }}>
       {children}
     </AppContext.Provider>

@@ -14,15 +14,14 @@ import {
   Video,
   FileSpreadsheet,
   Ticket,
-  Gamepad2,
-  UserPlus
+  Gamepad2
 } from 'lucide-react';
 import { useAppContext } from '../../context/AppContext';
 import { BrandLogo } from '../brand/BrandLogo';
 import { SecretNtfyModal } from '../admin/SecretNtfyModal';
 
 export default function AdminLayout() {
-  const { isAdmin, logoutAdmin, deposits, withdrawals, registrations, referralCodes, affiliateAgents, games } = useAppContext();
+  const { isAdmin, logoutAdmin, deposits, withdrawals, registrations, referralCodes, games } = useAppContext();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [ntfyModalOpen, setNtfyModalOpen] = useState(false);
@@ -63,8 +62,7 @@ export default function AdminLayout() {
   const pendingWithdrawals = withdrawals.filter(w => w.status === 'Pending').length;
   const pendingRegistrations = registrations.filter(r => r.status === 'Pending').length;
   const activeReferralCount = referralCodes.filter(c => c.isActive).length;
-  const pendingAffiliateAgents = affiliateAgents.filter(a => a.status === 'Pending').length;
-  const totalPending = pendingDeposits + pendingWithdrawals + pendingRegistrations + pendingAffiliateAgents;
+  const totalPending = pendingDeposits + pendingWithdrawals + pendingRegistrations;
 
   const navItems = [
     { 
@@ -89,14 +87,6 @@ export default function AdminLayout() {
       icon: Ticket,
       badge: activeReferralCount > 0 ? activeReferralCount : null,
       badgeColor: 'bg-emerald-600'
-    },
-    {
-      label: 'এজেন্ট আবেদন',
-      labelEn: 'Affiliates',
-      path: '/admin/affiliates',
-      icon: UserPlus,
-      badge: pendingAffiliateAgents > 0 ? pendingAffiliateAgents : null,
-      badgeColor: 'bg-amber-500'
     },
     { 
       label: 'ডিপোজিট', 
@@ -153,8 +143,6 @@ export default function AdminLayout() {
         return { title: 'রেজিস্ট্রেশন তালিকা', subtitle: 'গ্রাহকদের তথ্য ও পাসওয়ার্ড নিয়ন্ত্রণ' };
       case '/admin/referral-codes':
         return { title: 'রেফারেল কোড', subtitle: 'অনুমোদিত রেফারেল কোড যোগ ও নিয়ন্ত্রণ' };
-      case '/admin/affiliates':
-        return { title: 'এজেন্ট আবেদন ও লিংক', subtitle: 'Join Affiliate আবেদন অনুমোদন ও এজেন্ট রেফারেল লিংক' };
       case '/admin/deposits':
         return { title: 'ডিপোজিট রিকোয়েস্ট', subtitle: 'লেনদেন যাচাই ও জমা অনুমোদন' };
       case '/admin/withdrawals':

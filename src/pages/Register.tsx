@@ -96,9 +96,11 @@ export default function Register() {
       } else if (routeRefCode || queryRefCode) {
         setAutoAppliedReferral('');
         if (res.reason === 'inactive') {
-          setReferralError('এই এজেন্টের রেফারেল কোডটি বর্তমানে বন্ধ রয়েছে।');
+          setReferralError('এই এফিলিয়েটের রেফারেল কোডটি বর্তমানে বন্ধ রয়েছে।');
+        } else if (res.reason === 'quota_exceeded') {
+          setReferralError('ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।');
         } else if (res.reason === 'not_found' || res.reason === 'no_codes_configured') {
-          setReferralError('এই এজেন্ট লিংক/রেফারেল কোডটি সঠিক নয় বা অনুমোদিত নয়।');
+          setReferralError('এই এফিলিয়েট লিংক/রেফারেল কোডটি সঠিক নয় বা অনুমোদিত নয়।');
         }
       }
     });
@@ -306,6 +308,8 @@ export default function Register() {
         const msg =
           refCheck.reason === 'inactive'
             ? 'এই রেফারেল কোডটি বর্তমানে বন্ধ রয়েছে। অনুগ্রহ করে সক্রিয় রেফারেল কোড দিন।'
+            : refCheck.reason === 'quota_exceeded'
+            ? 'অনেক বেশি ট্রাফিকের কারণে ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর বা লিমিট রিসেট হলে আবার চেষ্টা করুন।'
             : refCheck.reason === 'error'
             ? 'রেফারেল কোড যাচাই করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
             : 'অবৈধ রেফারেল কোড! অনুগ্রহ করে অ্যাডমিনের দেওয়া সঠিক রেফারেল কোড ব্যবহার করুন।';
@@ -523,7 +527,7 @@ export default function Register() {
               {autoAppliedReferral && !referralError && (
                 <p className="mt-1.5 text-xs md:text-sm text-emerald-800 font-semibold flex items-center gap-1.5 bg-emerald-50 border border-emerald-300 rounded-lg px-3 py-2">
                   <CheckCircle2 size={15} className="shrink-0 text-emerald-600" />
-                  <span>এজেন্ট লিংক থেকে রেফারেল কোড অটো যুক্ত হয়েছে: <strong>{autoAppliedReferral}</strong></span>
+                  <span>এফিলিয়েট লিংক থেকে রেফারেল কোড অটো যুক্ত হয়েছে: <strong>{autoAppliedReferral}</strong></span>
                 </p>
               )}
               {referralError && (

@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Link } from 'react-router-dom';
 import {
   Ticket,
   Plus,
@@ -15,7 +14,6 @@ import {
   Users,
   Link2,
   ExternalLink,
-  UserPlus,
   KeyRound,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -61,11 +59,6 @@ export default function AdminReferralCodes() {
       setDomainInput(paymentSettings.affiliateDomain);
     }
   }, [paymentSettings?.affiliateDomain]);
-
-  const pendingAffiliatesCount = useMemo(
-    () => affiliateAgents.filter((a) => a.status === 'Pending').length,
-    [affiliateAgents]
-  );
 
   const agentByCodeLower = useMemo(() => {
     const map: Record<string, (typeof affiliateAgents)[number]> = {};
@@ -287,28 +280,6 @@ export default function AdminReferralCodes() {
           </span>
         </div>
       </div>
-
-      {/* Pending Affiliate Applications Banner */}
-      {pendingAffiliatesCount > 0 && (
-        <div className="bg-[#FFCC00]/10 border border-[#FFCC00]/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <UserPlus size={20} className="text-[#FFCC00] shrink-0 mt-0.5" />
-            <div className="text-xs text-amber-100 leading-relaxed">
-              <strong className="text-[#FFCC00] block text-sm mb-0.5">
-                {pendingAffiliatesCount}টি নতুন এজেন্ট আবেদন অপেক্ষমান রয়েছে!
-              </strong>
-              Join Affiliate থেকে নতুন এজেন্টের আবেদন এসেছে। যাচাই করে অনুমোদন দিলে তাদের নিজস্ব কোড ও লিংক তৈরি হয়ে যাবে।
-            </div>
-          </div>
-          <Link
-            to="/admin/affiliates"
-            className="px-4 py-2 rounded-xl bg-[#FFCC00] hover:bg-[#eab308] text-black font-black text-xs inline-flex items-center justify-center gap-1.5 shrink-0 no-underline shadow"
-          >
-            <UserPlus size={14} />
-            আবেদন দেখুন
-          </Link>
-        </div>
-      )}
 
       {/* Warning if 0 active referral codes */}
       {activeCount === 0 && (

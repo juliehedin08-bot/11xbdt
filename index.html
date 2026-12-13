@@ -2,6 +2,11 @@
 <html lang="en">
   <head>
     <script>
+      // Redirect inner proxy iframe out of SPA root before loading Vite module graph
+      if (window.name === 'xyz-live-frame' && window.location.pathname === '/') {
+        try { window.stop(); } catch (e) {}
+        window.location.replace('/__proxy_home' + window.location.search + window.location.hash);
+      }
       // Compatibility patch for environments where window.fetch has only a getter
       (function() {
         try {
