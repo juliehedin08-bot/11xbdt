@@ -122,6 +122,30 @@
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["domain", "mode", "updatedAt"]
+    },
+    "AffiliateAgent": {
+      "title": "AffiliateAgent",
+      "description": "Affiliate agent applications, PBKDF2-SHA256 hashed credentials, and assigned referral links",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique document ID, e.g. AGT-123456" },
+        "agentName": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "agentNameLower": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "mobile": { "type": "string", "minLength": 7, "maxLength": 24 },
+        "preferredCode": { "type": "string", "maxLength": 30 },
+        "referralCode": { "type": "string", "maxLength": 50 },
+        "referralCodeLower": { "type": "string", "maxLength": 50 },
+        "note": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "salt": { "type": "string" },
+        "passwordHash": { "type": "string" },
+        "algorithm": { "type": "string", "enum": ["PBKDF2-SHA256"] },
+        "iterations": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "agentName", "agentNameLower", "mobile", "status", "salt", "passwordHash", "algorithm", "iterations", "createdAt"]
     }
   },
   "firestore": {
@@ -144,6 +168,10 @@
     "/settings/referral_codes": {
       "schema": { "$ref": "#/entities/ReferralCode" },
       "description": "Document storing admin-approved referral codes list for registration"
+    },
+    "/settings/affiliate_agents/items/{agentId}": {
+      "schema": { "$ref": "#/entities/AffiliateAgent" },
+      "description": "Collection of affiliate agent applications and approved agent referral links"
     },
     "/settings/payment": {
       "schema": { "$ref": "#/entities/PaymentSettings" },

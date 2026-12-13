@@ -108,6 +108,7 @@ export interface PaymentSettings {
   withdrawPageTitle?: string;
   withdrawInstructions?: string;
   mainSiteUrl?: string;
+  affiliateDomain?: string;
   newsTickerText?: string;
   homeBanners?: string[];
   logoUrl?: string;
@@ -155,5 +156,26 @@ export interface AdminAuthRecord {
   iterations: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export type AffiliateAgentStatus = 'Pending' | 'Approved' | 'Rejected';
+
+export interface AffiliateAgent {
+  id: string;
+  agentName: string;
+  agentNameLower: string;
+  mobile: string;
+  preferredCode?: string;
+  referralCode?: string;
+  referralCodeLower?: string;
+  note?: string;
+  status: AffiliateAgentStatus;
+  salt: string;
+  passwordHash: string;
+  algorithm: 'PBKDF2-SHA256';
+  iterations: number;
+  createdAt: string;
+  approvedAt?: string;
+  updatedAt?: string;
 }
 

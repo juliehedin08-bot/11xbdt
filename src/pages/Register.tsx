@@ -19,18 +19,27 @@ import {
   AlertCircle
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CONFIG } from '../config';
 import { useAppContext } from '../context/AppContext';
 import { Modal } from '../components/ui/Modal';
 import { Button } from '../components/ui/Button';
 import { COUNTRIES, Country } from '../data/countries';
 import { CountryCodeSelect } from '../components/CountryCodeSelect';
+import {
+  savePendingReferralCode,
+  getPendingReferralCode,
+  clearPendingReferralCode,
+} from '../utils/affiliateLinks';
 
 const DEFAULT_REGISTER_BANNER = '/assets/aistudio/IMG_20261120_012735.jpg_d4bac85b.jpeg';
 
 export default function Register() {
   const navigate = useNavigate();
+  const { refCode: routeRefCode } = useParams<{ refCode?: string }>();
+  const [searchParams] = useSearchParams();
+  const queryRefCode = searchParams.get('ref') || '';
+
   const {
     addRegistration,
     verifyReferralCodeOnServer,
@@ -39,12 +48,15 @@ export default function Register() {
   } = useAppContext();
   const activeBanner = paymentSettings?.registrationBannerUrl || DEFAULT_REGISTER_BANNER;
 
+  const initialReferralCode =
+    (routeRefCode || queryRefCode || getPendingReferralCode()).trim();
+
   const [formData, setFormData] = useState({
     username: '',
     password: '',
     confirmPassword: '',
     mobile: '',
-    referralCode: ''
+    referralCode: initialReferralCode
   });
   
   const [selectedCountry, setSelectedCountry] = useState<Country>(COUNTRIES[0]);
@@ -54,6 +66,7 @@ export default function Register() {
   const [usernameError, setUsernameError] = useState('');
   const [mobileError, setMobileError] = useState('');
   const [referralError, setReferralError] = useState('');
+  const [autoAppliedReferral, setAutoAppliedReferral] = useState('');
   const [duplicateError, setDuplicateError] = useState<{
     permanentUsernameTaken?: boolean;
     matchedBy: 'username' | 'password' | 'both';
@@ -61,6 +74,39 @@ export default function Register() {
   } | null>(null);
   const [registeredId, setRegisteredId] = useState('');
   const [lastRegData, setLastRegData] = useState<any>(null);
+
+  // Sync & verify incoming referral code from URL short-link (e.g. /11xzt), ?ref=, or saved pending link
+  useEffect(() => {
+    const incoming = (routeRefCode || queryRefCode || getPendingReferralCode()).trim();
+    if (!incoming) return;
+
+    let cancelled = false;
+    setFormData((prev) =>
+      prev.referralCode.trim() === incoming ? prev : { ...prev, referralCode: incoming }
+    );
+
+    void verifyReferralCodeOnServer(incoming).then((res) => {
+      if (cancelled) return;
+      if (res.valid && res.canonicalCode) {
+        const canonical = res.canonicalCode;
+        setFormData((prev) => ({ ...prev, referralCode: canonical }));
+        setReferralError('');
+        setAutoAppliedReferral(canonical);
+        savePendingReferralCode(canonical);
+      } else if (routeRefCode || queryRefCode) {
+        setAutoAppliedReferral('');
+        if (res.reason === 'inactive') {
+          setReferralError('এই এজেন্টের রেফারেল কোডটি বর্তমানে বন্ধ রয়েছে।');
+        } else if (res.reason === 'not_found' || res.reason === 'no_codes_configured') {
+          setReferralError('এই এজেন্ট লিংক/রেফারেল কোডটি সঠিক নয় বা অনুমোদিত নয়।');
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [routeRefCode, queryRefCode]);
 
   // 1-minute Verification Modal States
   const [modalOpen, setModalOpen] = useState(false);
@@ -122,8 +168,9 @@ export default function Register() {
     if (name === 'username' && usernameError) {
       setUsernameError('');
     }
-    if (name === 'referralCode' && referralError) {
-      setReferralError('');
+    if (name === 'referralCode') {
+      if (referralError) setReferralError('');
+      if (autoAppliedReferral) setAutoAppliedReferral('');
     }
     if ((name === 'username' || name === 'password' || name === 'confirmPassword') && duplicateError) {
       setDuplicateError(null);
@@ -297,7 +344,9 @@ export default function Register() {
       setIsVerified(false);
       setModalOpen(true);
 
-      // Reset form
+      // Clear saved pending referral code & reset form
+      clearPendingReferralCode();
+      setAutoAppliedReferral('');
       setFormData({
         username: '',
         password: '',
@@ -471,6 +520,12 @@ export default function Register() {
                     : 'border-gray-300 focus:ring-black'
                 }`}
               />
+              {autoAppliedReferral && !referralError && (
+                <p className="mt-1.5 text-xs md:text-sm text-emerald-800 font-semibold flex items-center gap-1.5 bg-emerald-50 border border-emerald-300 rounded-lg px-3 py-2">
+                  <CheckCircle2 size={15} className="shrink-0 text-emerald-600" />
+                  <span>এজেন্ট লিংক থেকে রেফারেল কোড অটো যুক্ত হয়েছে: <strong>{autoAppliedReferral}</strong></span>
+                </p>
+              )}
               {referralError && (
                 <p className="mt-1.5 text-xs md:text-sm text-red-600 font-semibold flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                   <AlertCircle size={15} className="shrink-0 text-red-600" />
@@ -538,14 +593,14 @@ export default function Register() {
             </button>
           </form>
 
-          {/* Affiliate Button */}
+          {/* Affiliate Page Link */}
           <div className="mt-4 md:mt-8 flex justify-center">
-            <a 
-              href={CONFIG.OFFICIAL_REGISTER_URL} 
-              className="bg-white/90 text-[#111111] border border-black/15 font-semibold text-xs md:text-base py-2 md:py-3 px-4 md:px-6 rounded-full inline-flex items-center gap-1.5 md:gap-2 hover:bg-white transition-colors shadow-sm"
+            <Link
+              to="/register/join-affiliate"
+              className="bg-white/95 text-[#111111] border border-black/20 font-bold text-xs md:text-base py-2.5 md:py-3 px-5 md:px-7 rounded-full inline-flex items-center gap-1.5 md:gap-2 hover:bg-white transition-all shadow-sm hover:shadow no-underline"
             >
               Join Affiliate <ChevronRight size={16} />
-            </a>
+            </Link>
           </div>
           
         </div>

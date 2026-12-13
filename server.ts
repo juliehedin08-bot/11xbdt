@@ -65,6 +65,93 @@ const LOCAL_STATIC_ROOTS = [
   path.join(__dirname, 'public'),
 ];
 
+const UPSTREAM_RESERVED_SLUGS = new Set([
+  'login',
+  'logout',
+  'signin',
+  'signup',
+  'auth',
+  'user',
+  'api',
+  'brand',
+  'assets',
+  '_next',
+  'sports',
+  'casino',
+  'live',
+  'cricket',
+  'slots',
+  'table',
+  'fishing',
+  'lottery',
+  'promotions',
+  'faq',
+  'vip',
+  'support',
+  'help',
+]);
+
+let cachedReferralCodeSet: Set<string> = new Set();
+let referralCodesFetchedAt = 0;
+let referralCodesLastMissRefreshAt = 0;
+
+async function fetchReferralCodeSetFromFirestore(): Promise<Set<string>> {
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    defaultFirebaseProjectId
+  )}/databases/${encodeURIComponent(defaultFirebaseDatabaseId || '(default)')}/documents/settings/referral_codes`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return cachedReferralCodeSet;
+    const json = (await res.json()) as {
+      fields?: {
+        codes?: {
+          arrayValue?: {
+            values?: Array<{
+              mapValue?: {
+                fields?: {
+                  code?: { stringValue?: string };
+                  codeLower?: { stringValue?: string };
+                };
+              };
+            }>;
+          };
+        };
+      };
+    };
+    const nextSet = new Set<string>();
+    const values = json?.fields?.codes?.arrayValue?.values || [];
+    for (const item of values) {
+      const f = item?.mapValue?.fields;
+      const raw = (f?.codeLower?.stringValue || f?.code?.stringValue || '').trim().toLowerCase();
+      if (raw) nextSet.add(raw);
+    }
+    cachedReferralCodeSet = nextSet;
+    referralCodesFetchedAt = Date.now();
+    return nextSet;
+  } catch {
+    return cachedReferralCodeSet;
+  }
+}
+
+async function isReferralShortRoute(reqPath: string): Promise<boolean> {
+  const match = reqPath.match(/^\/([a-zA-Z0-9_-]{2,50})\/?$/);
+  if (!match) return false;
+  const slugLower = match[1].toLowerCase();
+  if (UPSTREAM_RESERVED_SLUGS.has(slugLower)) return false;
+
+  const now = Date.now();
+  if (now - referralCodesFetchedAt > 15000) {
+    await fetchReferralCodeSetFromFirestore();
+  } else if (!cachedReferralCodeSet.has(slugLower) && now - referralCodesLastMissRefreshAt > 2000) {
+    referralCodesLastMissRefreshAt = now;
+    await fetchReferralCodeSetFromFirestore();
+  }
+  return cachedReferralCodeSet.has(slugLower);
+}
+
 function isLocalSpaRoute(reqPath: string): boolean {
   if (reqPath === '/' || reqPath === '/index.html') return true;
   return LOCAL_SPA_PREFIXES.some(
@@ -756,7 +843,11 @@ async function startServer() {
         'next-router-state-tree' in req.headers ||
         'next-action' in req.headers;
 
-      if (!isNextRscOrAction && isLocalSpaRoute(reqPath)) {
+      const isLocalOrRefRoute =
+        !isNextRscOrAction &&
+        (isLocalSpaRoute(reqPath) || (await isReferralShortRoute(reqPath)));
+
+      if (isLocalOrRefRoute) {
         if (!IS_PROD && vite) {
           const templatePath = path.join(__dirname, 'index.html');
           let html = fs.readFileSync(templatePath, 'utf-8');

@@ -55,6 +55,75 @@ const LOCAL_STATIC_PREFIXES = [
 const DEFAULT_BENGALI_NEWS =
   'দীর্ঘ সময়ের জন্য বিশ্বাস যোগ্য সাইট 11xbdt.live ✅ দ্রুত ও নিরাপদ ডিপোজিট এবং উইথড্র সেবা ২৪/৭ চালু রয়েছে • যেকোনো সহায়তার জন্য অফিসিয়াল হোয়াটসঅ্যাপ সাপোর্টে যোগাযোগ করুন।';
 
+const UPSTREAM_RESERVED_SLUGS = new Set([
+  'login',
+  'logout',
+  'signin',
+  'signup',
+  'auth',
+  'user',
+  'api',
+  'brand',
+  'assets',
+  '_next',
+  'sports',
+  'casino',
+  'live',
+  'cricket',
+  'slots',
+  'table',
+  'fishing',
+  'lottery',
+  'promotions',
+  'faq',
+  'vip',
+  'support',
+  'help',
+]);
+
+let cachedReferralCodeSet = new Set();
+let referralCodesFetchedAt = 0;
+let referralCodesLastMissRefreshAt = 0;
+
+async function fetchReferralCodeSetFromFirestore() {
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    DEFAULT_FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(DEFAULT_FIREBASE_DB_ID || '(default)')}/documents/settings/referral_codes`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return cachedReferralCodeSet;
+    const json = await res.json();
+    const nextSet = new Set();
+    const values = json?.fields?.codes?.arrayValue?.values || [];
+    for (const item of values) {
+      const f = item?.mapValue?.fields;
+      const raw = (f?.codeLower?.stringValue || f?.code?.stringValue || '').trim().toLowerCase();
+      if (raw) nextSet.add(raw);
+    }
+    cachedReferralCodeSet = nextSet;
+    referralCodesFetchedAt = Date.now();
+    return nextSet;
+  } catch {
+    return cachedReferralCodeSet;
+  }
+}
+
+async function isReferralShortRoute(reqPath) {
+  const match = reqPath.match(/^\/([a-zA-Z0-9_-]{2,50})\/?$/);
+  if (!match) return false;
+  const slugLower = match[1].toLowerCase();
+  if (UPSTREAM_RESERVED_SLUGS.has(slugLower)) return false;
+
+  const now = Date.now();
+  if (now - referralCodesFetchedAt > 15000) {
+    await fetchReferralCodeSetFromFirestore();
+  } else if (!cachedReferralCodeSet.has(slugLower) && now - referralCodesLastMissRefreshAt > 2000) {
+    referralCodesLastMissRefreshAt = now;
+    await fetchReferralCodeSetFromFirestore();
+  }
+  return cachedReferralCodeSet.has(slugLower);
+}
+
 function isLocalSpaRoute(reqPath) {
   if (reqPath === '/' || reqPath === '/index.html') return true;
   return LOCAL_SPA_PREFIXES.some(
@@ -535,7 +604,7 @@ export default {
       request.headers.has('next-router-state-tree') ||
       request.headers.has('next-action');
 
-    if (!isNextRscOrAction && isLocalSpaRoute(path)) {
+    if (!isNextRscOrAction && (isLocalSpaRoute(path) || (await isReferralShortRoute(path)))) {
       const originRes = await fetchFromStaticOrigin(request, env, true);
       const ct = originRes.headers.get('content-type') || '';
       if (!ct.includes('text/html')) {

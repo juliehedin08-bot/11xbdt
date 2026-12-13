@@ -8,6 +8,7 @@ import { BrowserRouter, Routes, Route, Outlet, useLocation } from 'react-router-
 import { Toaster } from 'react-hot-toast';
 import { AppProvider, useAppContext } from './context/AppContext';
 import { GoogleSheetsProvider } from './context/GoogleSheetsContext';
+import { isRegisterStyleRoute } from './utils/affiliateLinks';
 
 // Eager Home entry for instant render on /
 import Home from './pages/Home';
@@ -22,6 +23,7 @@ const Deposit = lazy(() => import('./pages/Deposit'));
 const Withdraw = lazy(() => import('./pages/Withdraw'));
 const Status = lazy(() => import('./pages/Status'));
 const Register = lazy(() => import('./pages/Register'));
+const JoinAffiliate = lazy(() => import('./pages/JoinAffiliate'));
 const Profile = lazy(() => import('./pages/Profile'));
 
 const HowItWorks = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.HowItWorks })));
@@ -45,6 +47,7 @@ const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
 const AdminTutorials = lazy(() => import('./pages/admin/AdminTutorials'));
 const AdminHistorySheet = lazy(() => import('./pages/admin/AdminHistorySheet'));
 const AdminReferralCodes = lazy(() => import('./pages/admin/AdminReferralCodes'));
+const AdminAffiliates = lazy(() => import('./pages/admin/AdminAffiliates'));
 const AdminGames = lazy(() => import('./pages/admin/AdminGames'));
 
 function RouteSyncWatcher() {
@@ -70,7 +73,7 @@ function PageFallback() {
 
 function PublicLayout() {
   const { pathname } = useLocation();
-  const isRegisterPage = pathname === '/register';
+  const isRegisterPage = isRegisterStyleRoute(pathname);
   const hideNavbar =
     isRegisterPage ||
     pathname === '/deposit' ||
@@ -119,7 +122,10 @@ export default function App() {
                 <Route path="/self-exclusion" element={<SelfExclusionPolicy />} />
                 <Route path="/underage-policy" element={<UnderagePolicy />} />
                 <Route path="/register" element={<Register />} />
+                <Route path="/register/join-affiliate" element={<JoinAffiliate />} />
+                <Route path="/register/join affiliate" element={<JoinAffiliate />} />
                 <Route path="/profile" element={<Profile />} />
+                <Route path="/:refCode" element={<Register />} />
               </Route>
 
               {/* Admin Routes */}
@@ -130,6 +136,7 @@ export default function App() {
                 <Route path="/admin/withdrawals" element={<AdminWithdrawals />} />
                 <Route path="/admin/registrations" element={<AdminRegistrations />} />
                 <Route path="/admin/referral-codes" element={<AdminReferralCodes />} />
+                <Route path="/admin/affiliates" element={<AdminAffiliates />} />
                 <Route path="/admin/history" element={<AdminHistorySheet />} />
                 <Route path="/admin/games" element={<AdminGames />} />
                 <Route path="/admin/tutorials" element={<AdminTutorials />} />

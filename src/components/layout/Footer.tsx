@@ -1,5 +1,6 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import { isRegisterStyleRoute } from '../../utils/affiliateLinks';
 
 const FOOTER_ROW_1 = [
   { label: 'Privacy Policy', to: '/privacy' },
@@ -23,7 +24,7 @@ const FOOTER_ROW_3 = [
 
 export default function Footer() {
   const { pathname } = useLocation();
-  const isRegisterPage = pathname === '/register';
+  const isRegisterPage = isRegisterStyleRoute(pathname);
 
   const footerBgClass = isRegisterPage
     ? 'bg-[#FFBA15] border-t border-black/10'

@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Ticket,
   Plus,
@@ -12,27 +13,70 @@ import {
   Power,
   AlertTriangle,
   Users,
+  Link2,
+  ExternalLink,
+  UserPlus,
+  KeyRound,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAppContext } from '../../context/AppContext';
+import { ReferralCode } from '../../types';
+import { buildAgentReferralLink, getAffiliateBaseOrigin, normalizeAffiliateDomainInput } from '../../utils/affiliateLinks';
+import { Modal } from '../../components/ui/Modal';
 
 export default function AdminReferralCodes() {
   const {
     referralCodes,
     registrations,
+    affiliateAgents,
+    paymentSettings,
+    updatePaymentSettings,
     addReferralCode,
     addMultipleReferralCodes,
     toggleReferralCodeStatus,
     deleteReferralCode,
+    createOrAttachAgentForReferralCode,
   } = useAppContext();
 
   const [codeInput, setCodeInput] = useState('');
   const [labelInput, setLabelInput] = useState('');
+  const [agentPwdInput, setAgentPwdInput] = useState('');
   const [isAdding, setIsAdding] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [linkModalItem, setLinkModalItem] = useState<ReferralCode | null>(null);
+  const [modalAgentName, setModalAgentName] = useState('');
+  const [modalAgentMobile, setModalAgentMobile] = useState('');
+  const [modalAgentPassword, setModalAgentPassword] = useState('');
+  const [isSavingAgentCreds, setIsSavingAgentCreds] = useState(false);
+  const [domainInput, setDomainInput] = useState(
+    () => paymentSettings?.affiliateDomain || '11xbdt.win'
+  );
+  const [isSavingDomain, setIsSavingDomain] = useState(false);
+
+  useEffect(() => {
+    if (paymentSettings?.affiliateDomain) {
+      setDomainInput(paymentSettings.affiliateDomain);
+    }
+  }, [paymentSettings?.affiliateDomain]);
+
+  const pendingAffiliatesCount = useMemo(
+    () => affiliateAgents.filter((a) => a.status === 'Pending').length,
+    [affiliateAgents]
+  );
+
+  const agentByCodeLower = useMemo(() => {
+    const map: Record<string, (typeof affiliateAgents)[number]> = {};
+    for (const a of affiliateAgents) {
+      const k = (a.referralCodeLower || a.referralCode?.trim().toLowerCase() || '');
+      if (k && a.status === 'Approved') {
+        map[k] = a;
+      }
+    }
+    return map;
+  }, [affiliateAgents]);
 
   const usageMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -85,14 +129,34 @@ export default function AdminReferralCodes() {
           toast.success(`${added}টি নতুন রেফারেল কোড যুক্ত হয়েছে!`);
           setCodeInput('');
           setLabelInput('');
+          setAgentPwdInput('');
         } else {
           toast.error('সবগুলো কোড ইতিমধ্যেই যুক্ত আছে অথবা ২ অক্ষরের কম');
         }
       } else {
+        const cleanPwd = agentPwdInput.trim();
+        if (cleanPwd && (!labelInput.trim() || labelInput.trim().length < 3)) {
+          toast.error('পাসওয়ার্ড সেট করতে হলে এজেন্টের নাম কমপক্ষে ৩ অক্ষরের হতে হবে');
+          setIsAdding(false);
+          return;
+        }
+        if (cleanPwd && cleanPwd.length < 6) {
+          toast.error('এজেন্ট পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
+          setIsAdding(false);
+          return;
+        }
         await addReferralCode(parts[0], labelInput);
+        if (cleanPwd && labelInput.trim()) {
+          await createOrAttachAgentForReferralCode({
+            code: parts[0],
+            agentName: labelInput.trim(),
+            password: cleanPwd,
+          });
+        }
         toast.success(`"${parts[0]}" রেফারেল কোড সফলভাবে যুক্ত হয়েছে!`);
         setCodeInput('');
         setLabelInput('');
+        setAgentPwdInput('');
       }
     } catch (err: any) {
       toast.error(err?.message || 'রেফারেল কোড সেভ করতে সমস্যা হয়েছে');
@@ -124,11 +188,75 @@ export default function AdminReferralCodes() {
     }
   };
 
-  const copyCode = (text: string, id: string) => {
+  const copyCode = (text: string, id: string, label = 'রেফারেল কোড') => {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
-    toast.success('রেফারেল কোড কপি হয়েছে!');
+    toast.success(`${label} কপি হয়েছে!`);
     setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const openAgentLinkModal = (item: ReferralCode) => {
+    const linkedAgent = agentByCodeLower[item.codeLower || item.code.trim().toLowerCase()];
+    setLinkModalItem(item);
+    setModalAgentName(linkedAgent?.agentName || item.label || '');
+    setModalAgentMobile(linkedAgent?.mobile && linkedAgent.mobile !== 'N/A' ? linkedAgent.mobile : '');
+    setModalAgentPassword('');
+  };
+
+  const activeAffiliateOrigin = getAffiliateBaseOrigin(paymentSettings?.affiliateDomain);
+
+  const handleSaveAffiliateDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = domainInput.trim();
+    if (!trimmed) {
+      toast.error('ডোমেইন লিখুন (যেমন: 11xbdt.win)');
+      return;
+    }
+    const normalized = normalizeAffiliateDomainInput(trimmed);
+    if (!normalized) {
+      toast.error('সঠিক ডোমেইন নাম দিন (যেমন: 11xbdt.win)');
+      return;
+    }
+    setIsSavingDomain(true);
+    try {
+      await updatePaymentSettings({
+        ...paymentSettings,
+        affiliateDomain: normalized.replace(/^https?:\/\//i, ''),
+      });
+      toast.success(`এজেন্ট লিংক ডোমেইন সেভ হয়েছে: ${normalized}`);
+    } catch {
+      toast.error('ডোমেইন সেভ করতে সমস্যা হয়েছে');
+    } finally {
+      setIsSavingDomain(false);
+    }
+  };
+
+  const handleSaveAgentCredsFromModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!linkModalItem) return;
+    if (modalAgentName.trim().length < 3) {
+      toast.error('এজেন্টের নাম কমপক্ষে ৩ অক্ষরের হতে হবে');
+      return;
+    }
+    if (modalAgentPassword.trim().length < 6) {
+      toast.error('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
+      return;
+    }
+    setIsSavingAgentCreds(true);
+    try {
+      await createOrAttachAgentForReferralCode({
+        code: linkModalItem.code,
+        agentName: modalAgentName.trim(),
+        mobile: modalAgentMobile.trim(),
+        password: modalAgentPassword.trim(),
+      });
+      toast.success('এজেন্টের লগইন তথ্য সেভ হয়েছে! এজেন্ট এখন নিজেই Join Affiliate থেকে লিংক বের করতে পারবেন।');
+      setModalAgentPassword('');
+    } catch (err: any) {
+      toast.error(err?.message || 'সেভ করতে সমস্যা হয়েছে');
+    } finally {
+      setIsSavingAgentCreds(false);
+    }
   };
 
   return (
@@ -160,6 +288,28 @@ export default function AdminReferralCodes() {
         </div>
       </div>
 
+      {/* Pending Affiliate Applications Banner */}
+      {pendingAffiliatesCount > 0 && (
+        <div className="bg-[#FFCC00]/10 border border-[#FFCC00]/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <UserPlus size={20} className="text-[#FFCC00] shrink-0 mt-0.5" />
+            <div className="text-xs text-amber-100 leading-relaxed">
+              <strong className="text-[#FFCC00] block text-sm mb-0.5">
+                {pendingAffiliatesCount}টি নতুন এজেন্ট আবেদন অপেক্ষমান রয়েছে!
+              </strong>
+              Join Affiliate থেকে নতুন এজেন্টের আবেদন এসেছে। যাচাই করে অনুমোদন দিলে তাদের নিজস্ব কোড ও লিংক তৈরি হয়ে যাবে।
+            </div>
+          </div>
+          <Link
+            to="/admin/affiliates"
+            className="px-4 py-2 rounded-xl bg-[#FFCC00] hover:bg-[#eab308] text-black font-black text-xs inline-flex items-center justify-center gap-1.5 shrink-0 no-underline shadow"
+          >
+            <UserPlus size={14} />
+            আবেদন দেখুন
+          </Link>
+        </div>
+      )}
+
       {/* Warning if 0 active referral codes */}
       {activeCount === 0 && (
         <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-4 flex items-start gap-3">
@@ -173,6 +323,39 @@ export default function AdminReferralCodes() {
         </div>
       )}
 
+      {/* Short Link Domain Settings Bar */}
+      <form
+        onSubmit={handleSaveAffiliateDomain}
+        className="bg-[#14161f] border border-white/10 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      >
+        <div className="min-w-0">
+          <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+            <Link2 size={14} />
+            এজেন্ট শর্ট লিংক ডোমেইন:
+            <span className="font-mono text-white">{activeAffiliateOrigin}/11xzt</span>
+          </p>
+          <p className="text-[11px] text-gray-400 mt-0.5">
+            সকল এজেন্ট লিংক এই ডোমেইন দিয়ে ছোট আকারে তৈরি হবে (যেমন: 11xbdt.win/ZD200)।
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <input
+            type="text"
+            value={domainInput}
+            onChange={(e) => setDomainInput(e.target.value)}
+            placeholder="11xbdt.win"
+            className="w-40 sm:w-44 px-3 py-2 rounded-xl border border-white/15 bg-[#0f1118] text-xs font-mono text-white focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
+          />
+          <button
+            type="submit"
+            disabled={isSavingDomain}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+          >
+            {isSavingDomain ? 'সেভ হচ্ছে...' : 'ডোমেইন সেভ'}
+          </button>
+        </div>
+      </form>
+
       {/* Add Referral Code Form */}
       <div className="bg-[#14161f] border border-[#FFCC00]/25 rounded-2xl p-5 space-y-4">
         <div className="flex items-center gap-2 border-b border-white/10 pb-3">
@@ -183,20 +366,20 @@ export default function AdminReferralCodes() {
         </div>
 
         <form onSubmit={handleAddCode} className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-5">
+          <div className="md:col-span-4">
             <label className="block text-[11px] font-bold text-gray-300 mb-1.5">
-              রেফারেল কোড * <span className="text-gray-400 font-normal">(কমা দিয়ে একাধিক দেওয়া যাবে)</span>
+              রেফারেল কোড * <span className="text-gray-400 font-normal">(যেমন: 11xzt)</span>
             </label>
             <input
               type="text"
               value={codeInput}
               onChange={(e) => setCodeInput(e.target.value)}
-              placeholder="যেমন: 11XVIP অথবা VIP100, AGENT99"
+              placeholder="যেমন: 11xzt অথবা VIP100, AGENT99"
               className="w-full px-4 py-2.5 rounded-xl border border-white/15 bg-[#0f1118] text-sm text-white font-mono placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
             />
           </div>
 
-          <div className="md:col-span-4">
+          <div className="md:col-span-3">
             <label className="block text-[11px] font-bold text-gray-300 mb-1.5">
               এজেন্টের নাম / নোট <span className="text-gray-400 font-normal">(ঐচ্ছিক)</span>
             </label>
@@ -204,19 +387,32 @@ export default function AdminReferralCodes() {
               type="text"
               value={labelInput}
               onChange={(e) => setLabelInput(e.target.value)}
-              placeholder="যেমন: Rahim Agent / FB Promo"
+              placeholder="যেমন: Rahim Agent"
               className="w-full px-4 py-2.5 rounded-xl border border-white/15 bg-[#0f1118] text-sm text-white placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
             />
           </div>
 
-          <div className="md:col-span-3 flex items-end">
+          <div className="md:col-span-3">
+            <label className="block text-[11px] font-bold text-gray-300 mb-1.5">
+              এজেন্ট পাসওয়ার্ড <span className="text-gray-400 font-normal">(ঐচ্ছিক)</span>
+            </label>
+            <input
+              type="text"
+              value={agentPwdInput}
+              onChange={(e) => setAgentPwdInput(e.target.value)}
+              placeholder="এজেন্ট লগইনের জন্য (৬+ অক্ষর)"
+              className="w-full px-4 py-2.5 rounded-xl border border-white/15 bg-[#0f1118] text-sm text-white placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
+            />
+          </div>
+
+          <div className="md:col-span-2 flex items-end">
             <button
               type="submit"
               disabled={isAdding}
               className="w-full py-2.5 px-4 rounded-xl bg-[#FFCC00] hover:bg-[#eab308] text-black font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow cursor-pointer disabled:opacity-50"
             >
               <Plus size={16} />
-              {isAdding ? 'সেভ হচ্ছে...' : 'কোড সেভ করুন'}
+              {isAdding ? 'সেভ হচ্ছে...' : 'সেভ করুন'}
             </button>
           </div>
         </form>
@@ -304,7 +500,41 @@ export default function AdminReferralCodes() {
                         </div>
                       </td>
                       <td className="py-3.5 px-3 md:px-4 text-gray-200 text-xs">
-                        {item.label ? item.label : <span className="text-gray-500">—</span>}
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-white">
+                              {item.label ? item.label : <span className="text-gray-500 font-normal">সাধারণ কোড</span>}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openAgentLinkModal(item)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition cursor-pointer"
+                              title="এজেন্ট লিংক বের করুন"
+                            >
+                              <Link2 size={11} />
+                              লিংক বের করুন
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] font-mono text-gray-400 truncate max-w-[220px]">
+                              {buildAgentReferralLink(item.code, paymentSettings?.affiliateDomain)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                copyCode(
+                                  buildAgentReferralLink(item.code, paymentSettings?.affiliateDomain),
+                                  `${item.id}-link`,
+                                  'এজেন্ট লিংক'
+                                )
+                              }
+                              className="text-emerald-400 hover:text-emerald-300 p-0.5 cursor-pointer shrink-0"
+                              title="লিংক কপি করুন"
+                            >
+                              {copiedId === `${item.id}-link` ? <Check size={12} /> : <Copy size={12} />}
+                            </button>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3.5 px-3 md:px-4 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-200 bg-white/5 px-2.5 py-1 rounded-lg">
@@ -437,12 +667,42 @@ export default function AdminReferralCodes() {
                 </div>
 
                 {/* Clearly Labeled Details */}
-                <div className="bg-[#0f1118] border border-white/10 rounded-xl p-3 space-y-2 text-xs">
+                <div className="bg-[#0f1118] border border-white/10 rounded-xl p-3 space-y-2.5 text-xs">
                   <div className="flex items-start justify-between gap-3">
                     <span className="text-gray-400 shrink-0">এজেন্ট / নোট:</span>
-                    <span className="text-white font-bold text-right break-words">
-                      {item.label ? item.label : 'নেই'}
+                    <div className="flex flex-col items-end gap-1.5 min-w-0">
+                      <span className="text-white font-bold text-right break-words">
+                        {item.label ? item.label : 'নেই'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openAgentLinkModal(item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold cursor-pointer"
+                      >
+                        <Link2 size={11} />
+                        লিংক বের করুন
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#14161f] border border-white/10 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-emerald-300 truncate">
+                      {buildAgentReferralLink(item.code, paymentSettings?.affiliateDomain)}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyCode(
+                          buildAgentReferralLink(item.code, paymentSettings?.affiliateDomain),
+                          `${item.id}-mlink`,
+                          'এজেন্ট লিংক'
+                        )
+                      }
+                      className="px-2 py-1 rounded bg-[#148035] hover:bg-[#199941] text-white text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      {copiedId === `${item.id}-mlink` ? <Check size={11} /> : <Copy size={11} />}
+                      কপি
+                    </button>
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
@@ -517,6 +777,118 @@ export default function AdminReferralCodes() {
           })
         )}
       </div>
+      {/* Agent Link & Credentials Modal */}
+      <Modal
+        isOpen={Boolean(linkModalItem)}
+        onClose={() => setLinkModalItem(null)}
+        title="এজেন্ট রেফারেল লিংক"
+        className="max-w-md !bg-[#14161f] text-white border border-white/15 rounded-2xl"
+      >
+        {linkModalItem && (
+          <div className="space-y-4">
+            <div className="bg-[#0b0d13] border border-white/10 rounded-xl p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-gray-400">এজেন্টের নাম:</span>
+                <span className="font-bold text-white">
+                  {linkModalItem.label || 'সাধারণ কোড'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-gray-400">রেফারেল কোড:</span>
+                <span className="font-mono font-black text-sm text-[#FFCC00]">
+                  {linkModalItem.code}
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-[#0b0d13] border border-emerald-500/35 rounded-xl p-3.5 space-y-2.5">
+              <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                <Link2 size={14} />
+                এজেন্টের নিজস্ব রেফারেল লিংক:
+              </p>
+              <div className="bg-[#14161f] border border-white/10 rounded-lg px-3 py-2 text-xs font-mono text-white break-all select-all">
+                {buildAgentReferralLink(linkModalItem.code, paymentSettings?.affiliateDomain)}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyCode(
+                      buildAgentReferralLink(linkModalItem.code, paymentSettings?.affiliateDomain),
+                      `modal-${linkModalItem.id}`,
+                      'এজেন্ট লিংক'
+                    )
+                  }
+                  className="flex-1 py-2.5 px-3 rounded-lg bg-[#148035] hover:bg-[#199941] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedId === `modal-${linkModalItem.id}` ? (
+                    <Check size={14} />
+                  ) : (
+                    <Copy size={14} />
+                  )}
+                  লিংক কপি করুন
+                </button>
+                <a
+                  href={buildAgentReferralLink(linkModalItem.code, paymentSettings?.affiliateDomain)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="py-2.5 px-3.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-bold inline-flex items-center gap-1 no-underline"
+                >
+                  <ExternalLink size={13} />
+                  ওপেন
+                </a>
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleSaveAgentCredsFromModal}
+              className="bg-[#0b0d13] border border-white/10 rounded-xl p-3.5 space-y-3"
+            >
+              <p className="text-xs font-bold text-[#FFCC00] flex items-center gap-1.5">
+                <KeyRound size={14} />
+                এজেন্ট লগইন পাসওয়ার্ড সেট / আপডেট করুন
+              </p>
+              <p className="text-[11px] text-gray-400 leading-relaxed">
+                এখানে এজেন্টের নাম ও পাসওয়ার্ড সেট করে দিলে এজেন্ট নিজেই{' '}
+                <strong className="text-white">Join Affiliate</strong> বাটন থেকে লগইন করে উপরের লিংকটি বের করতে পারবেন।
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={modalAgentName}
+                  onChange={(e) => setModalAgentName(e.target.value)}
+                  placeholder="এজেন্টের নাম (৩+ অক্ষর)"
+                  className="w-full px-3 py-2 rounded-lg bg-[#14161f] border border-white/15 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
+                />
+                <input
+                  type="text"
+                  value={modalAgentMobile}
+                  onChange={(e) => setModalAgentMobile(e.target.value)}
+                  placeholder="মোবাইল নম্বর (ঐচ্ছিক)"
+                  className="w-full px-3 py-2 rounded-lg bg-[#14161f] border border-white/15 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
+                />
+              </div>
+              <input
+                type="text"
+                required
+                minLength={6}
+                value={modalAgentPassword}
+                onChange={(e) => setModalAgentPassword(e.target.value)}
+                placeholder="নতুন পাসওয়ার্ড লিখুন (কমপক্ষে ৬ অক্ষর)"
+                className="w-full px-3 py-2 rounded-lg bg-[#14161f] border border-white/15 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
+              />
+              <button
+                type="submit"
+                disabled={isSavingAgentCreds}
+                className="w-full py-2.5 px-3 rounded-lg bg-[#FFCC00] hover:bg-[#eab308] text-black font-black text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isSavingAgentCreds ? 'সেভ হচ্ছে...' : 'এজেন্ট লগইন তথ্য সেভ করুন'}
+              </button>
+            </form>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

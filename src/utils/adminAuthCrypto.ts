@@ -201,14 +201,44 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+export async function createPasswordHashFields(password: string): Promise<{
+  salt: string;
+  passwordHash: string;
+  algorithm: 'PBKDF2-SHA256';
+  iterations: number;
+}> {
+  const salt = generateSaltHex(16);
+  const passwordHash = await derivePasswordHashHex(password, salt, ADMIN_PBKDF2_ITERATIONS);
+  return {
+    salt,
+    passwordHash,
+    algorithm: 'PBKDF2-SHA256',
+    iterations: ADMIN_PBKDF2_ITERATIONS,
+  };
+}
+
+export async function verifyPasswordHashFields(
+  inputPassword: string,
+  salt?: string,
+  passwordHash?: string,
+  iterations?: number
+): Promise<boolean> {
+  if (!inputPassword || !salt || !passwordHash) {
+    return false;
+  }
+  const resolvedIterations =
+    typeof iterations === 'number' && iterations > 0 ? iterations : ADMIN_PBKDF2_ITERATIONS;
+  const computedHash = await derivePasswordHashHex(inputPassword, salt, resolvedIterations);
+  return constantTimeEqual(computedHash, passwordHash);
+}
+
 export async function createAdminPasswordRecord(
   username: string,
   password: string,
   existingCreatedAt?: string
 ): Promise<AdminAuthRecord> {
   const cleanUsername = username.trim();
-  const salt = generateSaltHex(16);
-  const passwordHash = await derivePasswordHashHex(password, salt, ADMIN_PBKDF2_ITERATIONS);
+  const { salt, passwordHash, algorithm, iterations } = await createPasswordHashFields(password);
   const now = new Date().toISOString();
 
   return {
@@ -216,8 +246,8 @@ export async function createAdminPasswordRecord(
     usernameLower: cleanUsername.toLowerCase(),
     salt,
     passwordHash,
-    algorithm: 'PBKDF2-SHA256',
-    iterations: ADMIN_PBKDF2_ITERATIONS,
+    algorithm,
+    iterations,
     createdAt: existingCreatedAt || now,
     updatedAt: now,
   };
@@ -235,13 +265,13 @@ export async function verifyAdminPasswordAgainstRecord(
   if (!normalizedInput || !inputPassword) {
     return false;
   }
-  const iterations =
-    typeof record.iterations === 'number' && record.iterations > 0
-      ? record.iterations
-      : ADMIN_PBKDF2_ITERATIONS;
-
-  const computedHash = await derivePasswordHashHex(inputPassword, record.salt, iterations);
   const usernameOk = constantTimeEqual(normalizedInput, record.usernameLower);
-  const passwordOk = constantTimeEqual(computedHash, record.passwordHash);
+  const passwordOk = await verifyPasswordHashFields(
+    inputPassword,
+    record.salt,
+    record.passwordHash,
+    record.iterations
+  );
   return usernameOk && passwordOk;
 }
+

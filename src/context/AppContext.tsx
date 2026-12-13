@@ -14,11 +14,17 @@ import {
   getDocsFromServer
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { DepositRequest, WithdrawalRequest, UserRegistration, VerifiedUser, ReferralCode, PaymentSettings, NtfySettings, AdminAuthRecord, TutorialVideo, ManagedGame } from '../types';
+import { DepositRequest, WithdrawalRequest, UserRegistration, VerifiedUser, ReferralCode, PaymentSettings, NtfySettings, AdminAuthRecord, AffiliateAgent, TutorialVideo, ManagedGame } from '../types';
 import { CONFIG } from '../config';
 import { DEFAULT_MANAGED_GAMES } from '../data/featuredGames';
 import { createWhatsAppUrl, formatWhatsAppNumber, openWhatsAppMessage } from '../utils/whatsapp';
-import { createAdminPasswordRecord, verifyAdminPasswordAgainstRecord } from '../utils/adminAuthCrypto';
+import {
+  createAdminPasswordRecord,
+  verifyAdminPasswordAgainstRecord,
+  createPasswordHashFields,
+  verifyPasswordHashFields,
+} from '../utils/adminAuthCrypto';
+import { isValidReferralSlug } from '../utils/affiliateLinks';
 import { 
   sendTelegramMessage, 
   buildDepositTelegramNotification, 
@@ -113,6 +119,35 @@ interface AppContextType {
     canonicalCode?: string;
     reason?: 'empty' | 'not_found' | 'inactive' | 'no_codes_configured' | 'error';
   }>;
+
+  affiliateAgents: AffiliateAgent[];
+  submitAffiliateApplication: (params: {
+    agentName: string;
+    mobile: string;
+    preferredCode?: string;
+    password: string;
+    note?: string;
+  }) => Promise<{ id: string; agentName: string }>;
+  loginAffiliateAgentOnServer: (
+    agentName: string,
+    password: string
+  ) => Promise<{
+    success: boolean;
+    agent?: AffiliateAgent;
+    isCodeActive?: boolean;
+    reason?: 'empty' | 'not_found' | 'invalid_credentials' | 'pending' | 'rejected' | 'error';
+  }>;
+  approveAffiliateAgent: (agentId: string, assignedCode: string) => Promise<{ code: string }>;
+  rejectAffiliateAgent: (agentId: string) => Promise<void>;
+  resetAffiliateAgentPassword: (agentId: string, newPassword: string) => Promise<void>;
+  createOrAttachAgentForReferralCode: (params: {
+    code: string;
+    agentName: string;
+    mobile?: string;
+    password: string;
+    note?: string;
+  }) => Promise<void>;
+  deleteAffiliateAgent: (agentId: string) => Promise<void>;
   
   paymentSettings: PaymentSettings;
   updatePaymentSettings: (settings: PaymentSettings) => Promise<void>;
@@ -190,6 +225,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [registrations, setRegistrations] = useState<UserRegistration[]>([]);
   const [verifiedUsers, setVerifiedUsers] = useState<VerifiedUser[]>([]);
   const [referralCodes, setReferralCodes] = useState<ReferralCode[]>([]);
+  const [affiliateAgents, setAffiliateAgents] = useState<AffiliateAgent[]>([]);
   const [tutorials, setTutorials] = useState<TutorialVideo[]>(DEFAULT_TUTORIALS);
   const [games, setGames] = useState<ManagedGame[]>(DEFAULT_MANAGED_GAMES);
 
@@ -434,6 +470,33 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return () => unsubscribe();
     } catch (e) {
       console.warn('Firestore settings/games init error:', e);
+    }
+  }, [fullSyncEnabled]);
+
+  // 9. Subscribe to Affiliate Agents from Firestore (settings/affiliate_agents/items) (deferred off homepage)
+  useEffect(() => {
+    if (!fullSyncEnabled) return;
+    try {
+      const q = query(
+        collection(db, 'settings', 'affiliate_agents', 'items'),
+        orderBy('createdAt', 'desc')
+      );
+      const unsubscribe = onSnapshot(
+        q,
+        (snapshot) => {
+          const list: AffiliateAgent[] = [];
+          snapshot.forEach((docSnap) => {
+            list.push(docSnap.data() as AffiliateAgent);
+          });
+          setAffiliateAgents(list);
+        },
+        (error) => {
+          console.warn('Firestore affiliate_agents subscription notice:', error);
+        }
+      );
+      return () => unsubscribe();
+    } catch (e) {
+      console.warn('Firestore affiliate_agents init error:', e);
     }
   }, [fullSyncEnabled]);
 
@@ -1703,6 +1766,491 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  // Affiliate Agents Management (settings/affiliate_agents/items/{agentId})
+  const fetchAllAffiliateAgentsFromServer = async (): Promise<AffiliateAgent[]> => {
+    const colRef = collection(db, 'settings', 'affiliate_agents', 'items');
+    let snap;
+    try {
+      snap = await getDocsFromServer(colRef);
+    } catch {
+      snap = await getDocs(colRef);
+    }
+    const list: AffiliateAgent[] = [];
+    snap.forEach((docSnap) => list.push(docSnap.data() as AffiliateAgent));
+    list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    return list;
+  };
+
+  const submitAffiliateApplication = async ({
+    agentName,
+    mobile,
+    preferredCode,
+    password,
+    note,
+  }: {
+    agentName: string;
+    mobile: string;
+    preferredCode?: string;
+    password: string;
+    note?: string;
+  }): Promise<{ id: string; agentName: string }> => {
+    const cleanName = agentName.trim();
+    const cleanNameLower = cleanName.toLowerCase();
+    const cleanMobile = mobile.trim();
+    const cleanPreferred = (preferredCode || '').trim();
+    const cleanNote = (note || '').trim();
+
+    if (cleanName.length < 3 || cleanName.length > 40) {
+      throw new Error('এজেন্টের নাম ৩ থেকে ৪০ অক্ষরের মধ্যে হতে হবে');
+    }
+    if (cleanMobile.length < 7 || cleanMobile.length > 24) {
+      throw new Error('অনুগ্রহ করে সঠিক মোবাইল / WhatsApp নম্বর দিন');
+    }
+    if (!password || password.length < 6 || password.length > 100) {
+      throw new Error('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
+    }
+    if (cleanPreferred && !isValidReferralSlug(cleanPreferred)) {
+      throw new Error(
+        'পছন্দের রেফারেল কোড শুধু ইংরেজি অক্ষর, সংখ্যা, হাইফেন (-) বা আন্ডারস্কোর (_) দিয়ে ২–৩০ অক্ষরের হতে হবে'
+      );
+    }
+
+    const [existingAgents, existingCodes] = await Promise.all([
+      fetchAllAffiliateAgentsFromServer(),
+      fetchLatestReferralCodes(),
+    ]);
+
+    const nameCollision = existingAgents.find(
+      (a) =>
+        (a.agentNameLower || a.agentName.trim().toLowerCase()) === cleanNameLower &&
+        a.status !== 'Rejected'
+    );
+    if (nameCollision) {
+      throw new Error(
+        nameCollision.status === 'Pending'
+          ? 'এই এজেন্ট নামে ইতিমধ্যেই একটি আবেদন অপেক্ষমান আছে।'
+          : 'এই এজেন্ট নামটি ইতিমধ্যেই ব্যবহৃত হয়েছে! অনুগ্রহ করে অন্য নাম দিন অথবা "লিংক বের করুন" ট্যাব থেকে লগইন করুন।'
+      );
+    }
+
+    if (cleanPreferred) {
+      const prefLower = cleanPreferred.toLowerCase();
+      const codeUsed = existingCodes.some(
+        (c) => (c.codeLower || c.code.trim().toLowerCase()) === prefLower
+      );
+      const prefClaimed = existingAgents.some(
+        (a) =>
+          a.status !== 'Rejected' &&
+          ((a.referralCodeLower || a.referralCode?.trim().toLowerCase()) === prefLower ||
+            (a.preferredCode && a.preferredCode.trim().toLowerCase() === prefLower))
+      );
+      if (codeUsed || prefClaimed) {
+        throw new Error(`"${cleanPreferred}" কোডটি ইতিমধ্যেই ব্যবহৃত হয়েছে! অনুগ্রহ করে অন্য পছন্দের কোড লিখুন।`);
+      }
+    }
+
+    const { salt, passwordHash, algorithm, iterations } = await createPasswordHashFields(password);
+    const id = `AGT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const now = new Date().toISOString();
+
+    const newAgent: AffiliateAgent = {
+      id,
+      agentName: cleanName,
+      agentNameLower: cleanNameLower,
+      mobile: cleanMobile,
+      ...(cleanPreferred ? { preferredCode: cleanPreferred } : {}),
+      ...(cleanNote ? { note: cleanNote.slice(0, 240) } : {}),
+      status: 'Pending',
+      salt,
+      passwordHash,
+      algorithm,
+      iterations,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await setDoc(doc(db, 'settings', 'affiliate_agents', 'items', id), newAgent);
+    setAffiliateAgents((prev) => [newAgent, ...prev]);
+
+    // Notify admin via Telegram & ntfy (without password)
+    if (
+      paymentSettings?.telegramNotificationsEnabled !== false &&
+      paymentSettings?.telegramBotToken &&
+      paymentSettings?.telegramChatId
+    ) {
+      const safeLines = [
+        `🤝 <b>নতুন এজেন্ট আবেদন</b>`,
+        `এজেন্ট নাম: ${cleanName.replace(/[<>&]/g, '')}`,
+        `মোবাইল: ${cleanMobile.replace(/[<>&]/g, '')}`,
+        ...(cleanPreferred ? [`পছন্দের কোড: ${cleanPreferred.replace(/[<>&]/g, '')}`] : []),
+      ].join('\n');
+      sendTelegramMessage(safeLines, {
+        botToken: paymentSettings.telegramBotToken,
+        chatId: paymentSettings.telegramChatId,
+      }).catch(() => {});
+    }
+
+    if (ntfySettings?.enabled && ntfySettings.topic.trim()) {
+      sendNtfyNotification(
+        {
+          title: 'নতুন এজেন্ট আবেদন',
+          message: [
+            `এজেন্ট নাম: ${cleanName}`,
+            `মোবাইল: ${cleanMobile}`,
+            ...(cleanPreferred ? [`পছন্দের কোড: ${cleanPreferred}`] : []),
+          ].join('\n'),
+          priority: 4,
+          tags: ['handshake'],
+        },
+        {
+          topic: ntfySettings.topic,
+          serverUrl: ntfySettings.serverUrl,
+        }
+      ).catch(() => {});
+    }
+
+    return { id, agentName: cleanName };
+  };
+
+  const loginAffiliateAgentOnServer = async (rawAgentName: string, rawPassword: string) => {
+    const cleanName = rawAgentName.trim();
+    const targetLower = cleanName.toLowerCase();
+    if (!targetLower || !rawPassword) {
+      return { success: false as const, reason: 'empty' as const };
+    }
+
+    try {
+      const [agentsList, codesList] = await Promise.all([
+        fetchAllAffiliateAgentsFromServer(),
+        fetchLatestReferralCodes(),
+      ]);
+
+      const matches = agentsList.filter(
+        (a) => (a.agentNameLower || a.agentName.trim().toLowerCase()) === targetLower
+      );
+      if (matches.length === 0) {
+        return { success: false as const, reason: 'not_found' as const };
+      }
+
+      // Prefer Approved -> Pending -> Rejected when multiple historical entries exist
+      const priority: Record<AffiliateAgent['status'], number> = {
+        Approved: 0,
+        Pending: 1,
+        Rejected: 2,
+      };
+      matches.sort((a, b) => (priority[a.status] ?? 9) - (priority[b.status] ?? 9));
+
+      let verifiedMatch: AffiliateAgent | null = null;
+      for (const candidate of matches) {
+        const ok = await verifyPasswordHashFields(
+          rawPassword,
+          candidate.salt,
+          candidate.passwordHash,
+          candidate.iterations
+        );
+        if (ok) {
+          verifiedMatch = candidate;
+          break;
+        }
+      }
+
+      if (!verifiedMatch) {
+        return { success: false as const, reason: 'invalid_credentials' as const };
+      }
+
+      if (verifiedMatch.status === 'Pending') {
+        return { success: false as const, reason: 'pending' as const, agent: verifiedMatch };
+      }
+      if (verifiedMatch.status === 'Rejected') {
+        return { success: false as const, reason: 'rejected' as const, agent: verifiedMatch };
+      }
+
+      const codeLower = (
+        verifiedMatch.referralCodeLower ||
+        verifiedMatch.referralCode?.trim().toLowerCase() ||
+        ''
+      );
+      const codeEntry = codesList.find(
+        (c) => (c.codeLower || c.code.trim().toLowerCase()) === codeLower
+      );
+      const isCodeActive = codeEntry ? codeEntry.isActive !== false : true;
+
+      return {
+        success: true as const,
+        agent: verifiedMatch,
+        isCodeActive,
+      };
+    } catch (err) {
+      console.error('Affiliate agent login error:', err);
+      return { success: false as const, reason: 'error' as const };
+    }
+  };
+
+  const approveAffiliateAgent = async (
+    agentId: string,
+    assignedCode: string
+  ): Promise<{ code: string }> => {
+    const cleanCode = assignedCode.trim();
+    if (!isValidReferralSlug(cleanCode)) {
+      throw new Error(
+        'রেফারেল কোড শুধু ইংরেজি অক্ষর, সংখ্যা, - বা _ দিয়ে ২–৫০ অক্ষরের হতে হবে (এবং রিজার্ভড শব্দ নয়)'
+      );
+    }
+    const cleanCodeLower = cleanCode.toLowerCase();
+
+    const [agentsList, currentCodes] = await Promise.all([
+      fetchAllAffiliateAgentsFromServer(),
+      fetchLatestReferralCodes(),
+    ]);
+    const agent = agentsList.find((a) => a.id === agentId);
+    if (!agent) {
+      throw new Error('এজেন্ট আবেদনটি পাওয়া যায়নি');
+    }
+
+    const otherAgentUsingCode = agentsList.find(
+      (a) =>
+        a.id !== agentId &&
+        a.status === 'Approved' &&
+        (a.referralCodeLower || a.referralCode?.trim().toLowerCase()) === cleanCodeLower
+    );
+    if (otherAgentUsingCode) {
+      throw new Error(
+        `"${cleanCode}" কোডটি ইতিমধ্যেই "${otherAgentUsingCode.agentName}" এজেন্টকে দেওয়া হয়েছে`
+      );
+    }
+
+    const existingCodeIdx = currentCodes.findIndex(
+      (c) => (c.codeLower || c.code.trim().toLowerCase()) === cleanCodeLower
+    );
+    const now = new Date().toISOString();
+
+    let nextCodes: ReferralCode[];
+    if (existingCodeIdx !== -1) {
+      const existingEntry = currentCodes[existingCodeIdx];
+      if (
+        existingEntry.label &&
+        existingEntry.label.trim() &&
+        existingEntry.label.trim().toLowerCase() !== agent.agentNameLower &&
+        agent.referralCodeLower !== cleanCodeLower
+      ) {
+        throw new Error(
+          `"${cleanCode}" কোডটি ইতিমধ্যেই "${existingEntry.label}" এর নামে যুক্ত আছে`
+        );
+      }
+      nextCodes = currentCodes.map((c, idx) =>
+        idx === existingCodeIdx
+          ? { ...c, code: cleanCode, codeLower: cleanCodeLower, label: agent.agentName, isActive: true }
+          : c
+      );
+    } else {
+      const newRefItem: ReferralCode = {
+        id: `REF-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+        code: cleanCode,
+        codeLower: cleanCodeLower,
+        label: agent.agentName,
+        isActive: true,
+        createdAt: now,
+      };
+      nextCodes = [newRefItem, ...currentCodes];
+    }
+
+    await persistReferralCodes(nextCodes);
+
+    await updateDoc(doc(db, 'settings', 'affiliate_agents', 'items', agentId), {
+      status: 'Approved',
+      referralCode: cleanCode,
+      referralCodeLower: cleanCodeLower,
+      approvedAt: now,
+      updatedAt: now,
+    });
+
+    setAffiliateAgents((prev) =>
+      prev.map((a) =>
+        a.id === agentId
+          ? {
+              ...a,
+              status: 'Approved',
+              referralCode: cleanCode,
+              referralCodeLower: cleanCodeLower,
+              approvedAt: now,
+              updatedAt: now,
+            }
+          : a
+      )
+    );
+
+    return { code: cleanCode };
+  };
+
+  const rejectAffiliateAgent = async (agentId: string): Promise<void> => {
+    const now = new Date().toISOString();
+    const target = affiliateAgents.find((a) => a.id === agentId);
+    await updateDoc(doc(db, 'settings', 'affiliate_agents', 'items', agentId), {
+      status: 'Rejected',
+      updatedAt: now,
+    });
+    setAffiliateAgents((prev) =>
+      prev.map((a) => (a.id === agentId ? { ...a, status: 'Rejected', updatedAt: now } : a))
+    );
+
+    if (target?.referralCode) {
+      const codeLower = (target.referralCodeLower || target.referralCode.trim().toLowerCase());
+      const currentCodes = await fetchLatestReferralCodes();
+      if (currentCodes.some((c) => (c.codeLower || c.code.trim().toLowerCase()) === codeLower)) {
+        const updated = currentCodes.map((c) =>
+          (c.codeLower || c.code.trim().toLowerCase()) === codeLower
+            ? { ...c, isActive: false }
+            : c
+        );
+        await persistReferralCodes(updated);
+      }
+    }
+  };
+
+  const resetAffiliateAgentPassword = async (
+    agentId: string,
+    newPassword: string
+  ): Promise<void> => {
+    if (!newPassword || newPassword.length < 6 || newPassword.length > 100) {
+      throw new Error('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
+    }
+    const { salt, passwordHash, algorithm, iterations } = await createPasswordHashFields(newPassword);
+    const now = new Date().toISOString();
+    await updateDoc(doc(db, 'settings', 'affiliate_agents', 'items', agentId), {
+      salt,
+      passwordHash,
+      algorithm,
+      iterations,
+      updatedAt: now,
+    });
+    setAffiliateAgents((prev) =>
+      prev.map((a) =>
+        a.id === agentId
+          ? { ...a, salt, passwordHash, algorithm, iterations, updatedAt: now }
+          : a
+      )
+    );
+  };
+
+  const createOrAttachAgentForReferralCode = async ({
+    code,
+    agentName,
+    mobile,
+    password,
+    note,
+  }: {
+    code: string;
+    agentName: string;
+    mobile?: string;
+    password: string;
+    note?: string;
+  }): Promise<void> => {
+    const cleanCode = code.trim();
+    const cleanCodeLower = cleanCode.toLowerCase();
+    const cleanAgentName = agentName.trim();
+    const cleanAgentLower = cleanAgentName.toLowerCase();
+
+    if (!isValidReferralSlug(cleanCode)) {
+      throw new Error('রেফারেল কোড শুধু ইংরেজি অক্ষর, সংখ্যা, - বা _ দিয়ে ২–৫০ অক্ষরের হতে হবে');
+    }
+    if (cleanAgentName.length < 3 || cleanAgentName.length > 40) {
+      throw new Error('এজেন্টের নাম ৩ থেকে ৪০ অক্ষরের মধ্যে হতে হবে');
+    }
+    if (!password || password.length < 6 || password.length > 100) {
+      throw new Error('এজেন্ট পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
+    }
+
+    const agentsList = await fetchAllAffiliateAgentsFromServer();
+    const nameCollision = agentsList.find(
+      (a) =>
+        (a.agentNameLower || a.agentName.trim().toLowerCase()) === cleanAgentLower &&
+        (a.referralCodeLower || a.referralCode?.trim().toLowerCase()) !== cleanCodeLower &&
+        a.status !== 'Rejected'
+    );
+    if (nameCollision) {
+      throw new Error(`"${cleanAgentName}" এজেন্ট নামটি ইতিমধ্যেই অন্য কোডের সাথে যুক্ত আছে`);
+    }
+
+    const { salt, passwordHash, algorithm, iterations } = await createPasswordHashFields(password);
+    const now = new Date().toISOString();
+
+    const existingForCode = agentsList.find(
+      (a) => (a.referralCodeLower || a.referralCode?.trim().toLowerCase()) === cleanCodeLower
+    );
+
+    if (existingForCode) {
+      await updateDoc(doc(db, 'settings', 'affiliate_agents', 'items', existingForCode.id), {
+        agentName: cleanAgentName,
+        agentNameLower: cleanAgentLower,
+        ...(mobile?.trim() ? { mobile: mobile.trim() } : {}),
+        ...(note !== undefined ? { note: note.trim() } : {}),
+        status: 'Approved',
+        referralCode: cleanCode,
+        referralCodeLower: cleanCodeLower,
+        salt,
+        passwordHash,
+        algorithm,
+        iterations,
+        updatedAt: now,
+      });
+      setAffiliateAgents((prev) =>
+        prev.map((a) =>
+          a.id === existingForCode.id
+            ? {
+                ...a,
+                agentName: cleanAgentName,
+                agentNameLower: cleanAgentLower,
+                mobile: mobile?.trim() || a.mobile,
+                status: 'Approved',
+                referralCode: cleanCode,
+                referralCodeLower: cleanCodeLower,
+                salt,
+                passwordHash,
+                algorithm,
+                iterations,
+                updatedAt: now,
+              }
+            : a
+        )
+      );
+    } else {
+      const id = `AGT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+      const newAgent: AffiliateAgent = {
+        id,
+        agentName: cleanAgentName,
+        agentNameLower: cleanAgentLower,
+        mobile: (mobile || '').trim() || 'N/A',
+        referralCode: cleanCode,
+        referralCodeLower: cleanCodeLower,
+        ...(note?.trim() ? { note: note.trim() } : {}),
+        status: 'Approved',
+        salt,
+        passwordHash,
+        algorithm,
+        iterations,
+        createdAt: now,
+        approvedAt: now,
+        updatedAt: now,
+      };
+      await setDoc(doc(db, 'settings', 'affiliate_agents', 'items', id), newAgent);
+      setAffiliateAgents((prev) => [newAgent, ...prev]);
+    }
+
+    // Ensure label in settings/referral_codes matches agentName
+    const currentCodes = await fetchLatestReferralCodes();
+    const updatedCodes = currentCodes.map((c) =>
+      (c.codeLower || c.code.trim().toLowerCase()) === cleanCodeLower
+        ? { ...c, label: cleanAgentName }
+        : c
+    );
+    await persistReferralCodes(updatedCodes);
+  };
+
+  const deleteAffiliateAgent = async (agentId: string): Promise<void> => {
+    await deleteDoc(doc(db, 'settings', 'affiliate_agents', 'items', agentId));
+    setAffiliateAgents((prev) => prev.filter((a) => a.id !== agentId));
+  };
+
   return (
     <AppContext.Provider value={{
       isAdmin,
@@ -1717,6 +2265,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       registrations, addRegistration, updateRegistrationStatus, deleteRegistration, deleteAllUserHistoryByUsername,
       verifiedUsers, addVerifiedUser, addMultipleVerifiedUsers, deleteVerifiedUser, verifyUsernameOnServer, verifyPasswordOnServer, checkRegistrationCooldownOnServer,
       referralCodes, addReferralCode, addMultipleReferralCodes, toggleReferralCodeStatus, deleteReferralCode, verifyReferralCodeOnServer,
+      affiliateAgents, submitAffiliateApplication, loginAffiliateAgentOnServer, approveAffiliateAgent, rejectAffiliateAgent, resetAffiliateAgentPassword, createOrAttachAgentForReferralCode, deleteAffiliateAgent,
       paymentSettings, updatePaymentSettings,
       ntfySettings, updateNtfySettings,
       tutorials, saveTutorials, addTutorial, updateTutorial, deleteTutorial,
