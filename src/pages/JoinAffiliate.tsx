@@ -80,7 +80,7 @@ export default function JoinAffiliate() {
     setApprovedAgent(null);
 
     if (!lookupName.trim() || !lookupPassword) {
-      setLookupError('অনুগ্রহ করে এফিলিয়েট নাম এবং পাসওয়ার্ড দিন');
+      setLookupError('অনুগ্রহ করে ইউজারনেম এবং পাসওয়ার্ড দিন');
       return;
     }
 
@@ -98,9 +98,9 @@ export default function JoinAffiliate() {
       } else if (res.reason === 'rejected') {
         setLookupError('দুঃখিত! আপনার এফিলিয়েট আবেদনটি বাতিল করা হয়েছে।');
       } else if (res.reason === 'not_found') {
-        setLookupError('এই নামে কোনো এফিলিয়েট পাওয়া যায়নি।');
+        setLookupError('এই ইউজারনেমে কোনো এফিলিয়েট পাওয়া যায়নি।');
       } else if (res.reason === 'invalid_credentials') {
-        setLookupError('এফিলিয়েট নাম অথবা পাসওয়ার্ড সঠিক নয়।');
+        setLookupError('ইউজারনেম অথবা পাসওয়ার্ড সঠিক নয়।');
       } else if (res.reason === 'quota_exceeded') {
         setLookupError('অনেক বেশি ট্রাফিকের কারণে ডাটাবেজের দৈনিক ফ্রি লিমিট শেষ হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর বা লিমিট রিসেট হলে আবার চেষ্টা করুন।');
       } else {
@@ -284,22 +284,19 @@ export default function JoinAffiliate() {
               </div>
             ) : (
               <form onSubmit={handleLookupSubmit} className="space-y-3.5">
-                <div className="flex items-center justify-center gap-2 pb-2.5 border-b border-white/10">
-                  <div className="w-7 h-7 rounded-lg bg-[#FFCC00] text-black flex items-center justify-center">
-                    <Link2 size={15} />
-                  </div>
-                  <h1 className="text-base sm:text-lg font-black text-[#FFCC00]">
-                    Join Affiliate
+                <div className="bg-[#0b0d13]/80 border border-white/5 rounded-xl py-3 px-4 text-center">
+                  <h1 className="text-2xl sm:text-[26px] font-black text-[#FFCC00] tracking-tight leading-tight">
+                    Join Affiliate Now
                   </h1>
                 </div>
 
-                <p className="text-xs text-gray-300 bg-[#0b0d13] border border-white/10 rounded-xl p-3 leading-relaxed">
-                  অনুমোদিত এফিলিয়েটরা আপনার <strong className="text-[#FFCC00]">এফিলিয়েট নাম ও পাসওয়ার্ড</strong> দিয়ে লগইন করে নিজের রেফারেল কোড ও লিংক বের করতে পারবেন।
+                <p className="text-xs sm:text-[13px] text-gray-200 bg-[#0b0d13] border border-white/10 rounded-xl px-3.5 py-2.5 leading-relaxed text-center">
+                  অনুমোদিত প্রতিনিধিগণ username ও password দিয়ে সাবমিট করে নিজের অ্যাফিলিয়েট লিংক জেনারেট করুন।
                 </p>
 
                 <div>
-                  <label className="block text-xs font-bold text-gray-200 mb-1">
-                    এফিলিয়েটের নাম (Affiliate Name) <span className="text-red-400">*</span>
+                  <label className="block text-xs font-bold text-gray-200 mb-1.5">
+                    ইউজারনেম (Username) <span className="text-red-400">*</span>
                   </label>
                   <input
                     type="text"
@@ -309,13 +306,13 @@ export default function JoinAffiliate() {
                       setLookupName(e.target.value);
                       if (lookupError) setLookupError('');
                     }}
-                    placeholder="আপনার এফিলিয়েট নাম লিখুন"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#0b0d13] border border-white/15 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
+                    placeholder="username"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#0b0d13] border border-white/15 text-sm text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-gray-200 mb-1">
+                  <label className="block text-xs font-bold text-gray-200 mb-1.5">
                     পাসওয়ার্ড <span className="text-red-400">*</span>
                   </label>
                   <div className="relative">
@@ -327,8 +324,8 @@ export default function JoinAffiliate() {
                         setLookupPassword(e.target.value);
                         if (lookupError) setLookupError('');
                       }}
-                      placeholder="আপনার এফিলিয়েট পাসওয়ার্ড লিখুন"
-                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#0b0d13] border border-white/15 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
+                      placeholder="password"
+                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#0b0d13] border border-white/15 text-sm text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#FFCC00]"
                     />
                     <button
                       type="button"
@@ -350,7 +347,7 @@ export default function JoinAffiliate() {
                 <button
                   type="submit"
                   disabled={isLoggingIn}
-                  className="w-full py-3 px-4 rounded-xl bg-[#FFCC00] hover:bg-[#eab308] text-black font-black text-sm flex items-center justify-center gap-2 shadow-md transition disabled:opacity-50 cursor-pointer"
+                  className="w-full py-3 px-4 rounded-xl bg-[#FFCC00] hover:bg-[#eab308] text-black font-bold text-base flex items-center justify-center gap-2 shadow-md transition disabled:opacity-50 cursor-pointer"
                 >
                   {isLoggingIn ? (
                     <>
@@ -358,10 +355,7 @@ export default function JoinAffiliate() {
                       যাচাই করা হচ্ছে...
                     </>
                   ) : (
-                    <>
-                      <Link2 size={16} />
-                      এফিলিয়েট লিংক ও কোড দেখুন
-                    </>
+                    'সাবমিট'
                   )}
                 </button>
               </form>

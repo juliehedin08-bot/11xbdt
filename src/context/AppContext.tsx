@@ -15,7 +15,7 @@ import {
   getDocFromServer,
   getDocs,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, DEFAULT_FIREBASE_CONFIG } from '../lib/firebase';
 import { DepositRequest, WithdrawalRequest, UserRegistration, VerifiedUser, ReferralCode, PaymentSettings, NtfySettings, AdminAuthRecord, AffiliateAgent, TutorialVideo, ManagedGame } from '../types';
 import { CONFIG } from '../config';
 import { DEFAULT_MANAGED_GAMES } from '../data/featuredGames';
@@ -73,6 +73,18 @@ interface AppContextType {
   
   withdrawals: WithdrawalRequest[];
   addWithdrawal: (req: Omit<WithdrawalRequest, 'id' | 'status' | 'date'>) => Promise<string>;
+  getLatestWithdrawalForUser: (
+    username: string
+  ) => Promise<{ amount: number; receivingNumber: string; date: string } | null>;
+  checkConsecutiveWithdrawalOnServer: (
+    username: string,
+    amount: number,
+    receivingNumber: string
+  ) => Promise<{
+    allowed: boolean;
+    lastAmount?: number;
+    lastReceivingNumber?: string;
+  }>;
   updateWithdrawalStatus: (id: string, status: WithdrawalRequest['status']) => Promise<void>;
   deleteWithdrawal: (id: string) => Promise<void>;
 
@@ -193,6 +205,38 @@ const CACHE_PAYMENT_KEY = 'mbdt_cache_payment_v1';
 const CACHE_REFCODES_KEY = 'mbdt_cache_refcodes_v1';
 const CACHE_TUTORIALS_KEY = 'mbdt_cache_tutorials_v1';
 const CACHE_GAMES_KEY = 'mbdt_cache_games_v1';
+const CACHE_LAST_WITHDRAWAL_KEY = 'mbdt_last_withdrawal_v1';
+
+const BENGALI_TO_ASCII_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+export function normalizePhoneForComparison(raw: string): string {
+  const ascii = String(raw || '').replace(/[০-৯]/g, (ch) => BENGALI_TO_ASCII_DIGITS[ch] ?? ch);
+  const digits = ascii.replace(/\D/g, '');
+  if (digits.length === 15 && digits.startsWith('008801')) {
+    return digits.slice(4);
+  }
+  if (digits.length === 13 && digits.startsWith('8801')) {
+    return digits.slice(2);
+  }
+  if (digits.length === 10 && digits.startsWith('1')) {
+    return `0${digits}`;
+  }
+  if (digits.length > 0) {
+    return digits;
+  }
+  return ascii.trim().toLowerCase();
+}
 
 function readLocalCache<T>(key: string): T | null {
   if (typeof window === 'undefined') return null;
@@ -669,22 +713,75 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const logoutAdmin = () => setIsAdmin(false);
 
-  const fetchAdminAuthDoc = async () => {
+  const decodeFirestoreRestVal = (val: any): unknown => {
+    if (!val || typeof val !== 'object') return undefined;
+    if ('stringValue' in val) return val.stringValue;
+    if ('booleanValue' in val) return val.booleanValue;
+    if ('integerValue' in val) return Number(val.integerValue);
+    if ('doubleValue' in val) return Number(val.doubleValue);
+    if ('nullValue' in val) return null;
+    if ('timestampValue' in val) return val.timestampValue;
+    if ('arrayValue' in val) {
+      const vals = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+      return vals.map((item: any) => decodeFirestoreRestVal(item));
+    }
+    if ('mapValue' in val) {
+      const out: Record<string, unknown> = {};
+      const fields = val.mapValue?.fields || {};
+      for (const [k, v] of Object.entries(fields)) {
+        out[k] = decodeFirestoreRestVal(v);
+      }
+      return out;
+    }
+    return undefined;
+  };
+
+  const fetchAdminAuthRecord = async (): Promise<Partial<AdminAuthRecord> | null> => {
     const authRef = doc(db, 'settings', 'admin_auth');
     try {
-      return await getDocFromServer(authRef);
-    } catch {
-      return await getDoc(authRef);
+      const snap = await getDocFromServer(authRef);
+      return snap.exists() ? (snap.data() as Partial<AdminAuthRecord>) : null;
+    } catch (sdkErr) {
+      if (isQuotaError(sdkErr)) {
+        throw sdkErr;
+      }
+      // Fallback to direct HTTPS Firestore REST API (bypasses blocked/flaky gRPC WebChannel on some networks)
+      const projectId = encodeURIComponent(DEFAULT_FIREBASE_CONFIG.projectId);
+      const dbId = encodeURIComponent(DEFAULT_FIREBASE_CONFIG.firestoreDatabaseId || '(default)');
+      const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${dbId}/documents/settings/admin_auth`;
+      try {
+        const res = await fetch(url);
+        if (res.status === 429) {
+          throw new Error('429 RESOURCE_EXHAUSTED quota exceeded');
+        }
+        if (res.status === 404) {
+          return null;
+        }
+        if (res.ok) {
+          const json = (await res.json()) as { fields?: Record<string, any> };
+          const fields = json?.fields || {};
+          const decoded: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(fields)) {
+            decoded[k] = decodeFirestoreRestVal(v);
+          }
+          return decoded as Partial<AdminAuthRecord>;
+        }
+      } catch (restErr) {
+        if (isQuotaError(restErr)) {
+          throw restErr;
+        }
+      }
+      const cacheSnap = await getDoc(authRef);
+      return cacheSnap.exists() ? (cacheSnap.data() as Partial<AdminAuthRecord>) : null;
     }
   };
 
   const checkAdminSetupStatusOnServer = async () => {
     try {
-      const snap = await fetchAdminAuthDoc();
-      if (!snap.exists()) {
+      const data = await fetchAdminAuthRecord();
+      if (!data) {
         return { isConfigured: false };
       }
-      const data = snap.data() as Partial<AdminAuthRecord>;
       const hasValidRecord = Boolean(data?.usernameLower && data?.salt && data?.passwordHash);
       return { isConfigured: hasValidRecord };
     } catch (err) {
@@ -703,15 +800,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     try {
-      const existingSnap = await fetchAdminAuthDoc();
-      if (existingSnap.exists()) {
-        const existingData = existingSnap.data() as Partial<AdminAuthRecord>;
-        if (existingData?.passwordHash && existingData?.usernameLower) {
-          return {
-            success: false,
-            error: 'অ্যাডমিন একাউন্ট ইতিমধ্যেই তৈরি আছে! লগইন করুন অথবা ফরগেট পাসওয়ার্ড ব্যবহার করুন।'
-          };
-        }
+      const existingData = await fetchAdminAuthRecord();
+      if (existingData?.passwordHash && existingData?.usernameLower) {
+        return {
+          success: false,
+          error: 'অ্যাডমিন একাউন্ট ইতিমধ্যেই তৈরি আছে! লগইন করুন অথবা ফরগেট পাসওয়ার্ড ব্যবহার করুন।'
+        };
       }
 
       const record = await createAdminPasswordRecord(cleanUser, rawPassword);
@@ -726,12 +820,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const verifyAdminCredentialsOnServer = async (rawUsername: string, rawPassword: string) => {
     try {
-      const snap = await fetchAdminAuthDoc();
-      if (!snap.exists()) {
-        return { valid: false as const, reason: 'not_configured' as const };
-      }
-      const data = snap.data() as Partial<AdminAuthRecord>;
-      if (!data?.usernameLower || !data?.salt || !data?.passwordHash) {
+      const data = await fetchAdminAuthRecord();
+      if (!data || !data?.usernameLower || !data?.salt || !data?.passwordHash) {
         return { valid: false as const, reason: 'not_configured' as const };
       }
       const ok = await verifyAdminPasswordAgainstRecord(rawUsername, rawPassword, data);
@@ -780,11 +870,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     try {
-      const snap = await fetchAdminAuthDoc();
-      if (!snap.exists()) {
+      const existingData = await fetchAdminAuthRecord();
+      if (!existingData) {
         return { success: false, error: 'অ্যাডমিন একাউন্ট পাওয়া যায়নি। পেজ রিলোড করুন।' };
       }
-      const existingData = snap.data() as Partial<AdminAuthRecord>;
       const oldMatches = await verifyAdminPasswordAgainstRecord(oldUsername, oldPassword, existingData);
       if (!oldMatches) {
         return {
@@ -1077,6 +1166,23 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     // Optimistic local update
     setWithdrawals(prev => [newReq, ...prev]);
 
+    // Save latest withdrawal record locally for consecutive duplicate prevention
+    const cleanUserLower = newReq.username.trim().toLowerCase();
+    const lastMap =
+      readLocalCache<Record<string, { amount: number; receivingNumber: string; date: string }>>(
+        CACHE_LAST_WITHDRAWAL_KEY
+      ) || {};
+    const lastEntry = {
+      amount: Number(newReq.amount),
+      receivingNumber: newReq.receivingNumber.trim(),
+      date: newReq.date,
+    };
+    if (cleanUserLower) {
+      lastMap[cleanUserLower] = lastEntry;
+    }
+    lastMap.__device__ = lastEntry;
+    writeLocalCache(CACHE_LAST_WITHDRAWAL_KEY, lastMap);
+
     // Save to Firestore
     try {
       await setDoc(doc(db, 'withdrawals', id), newReq);
@@ -1119,6 +1225,120 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     return id;
+  };
+
+  const getLatestWithdrawalForUser = async (
+    rawUsername: string
+  ): Promise<{ amount: number; receivingNumber: string; date: string } | null> => {
+    const cleanUsername = rawUsername.trim();
+    const targetUserLower = cleanUsername.toLowerCase();
+
+    type Candidate = { amount: number; receivingNumber: string; date: string };
+    const candidates: Candidate[] = [];
+
+    // 1. Check in-memory withdrawals
+    for (const w of withdrawals) {
+      if ((w.username || '').trim().toLowerCase() === targetUserLower) {
+        candidates.push({
+          amount: Number(w.amount),
+          receivingNumber: w.receivingNumber || '',
+          date: w.date || '',
+        });
+      }
+    }
+
+    // 2. Check local browser cache (zero Firestore reads)
+    const lastMap = readLocalCache<Record<string, Candidate>>(CACHE_LAST_WITHDRAWAL_KEY);
+    if (lastMap) {
+      const userEntry = targetUserLower ? lastMap[targetUserLower] : undefined;
+      if (userEntry) {
+        candidates.push(userEntry);
+      } else if (lastMap.__device__) {
+        candidates.push(lastMap.__device__);
+      }
+    }
+
+    // 3. Targeted Firestore query for this username's withdrawals
+    if (cleanUsername) {
+      try {
+        const queries = [
+          getDocs(
+            query(
+              collection(db, 'withdrawals'),
+              where('username', '==', cleanUsername),
+              limit(100)
+            )
+          ),
+        ];
+        if (targetUserLower && targetUserLower !== cleanUsername) {
+          queries.push(
+            getDocs(
+              query(
+                collection(db, 'withdrawals'),
+                where('username', '==', targetUserLower),
+                limit(100)
+              )
+            )
+          );
+        }
+        const snaps = await Promise.race([
+          Promise.all(queries),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]);
+        if (snaps) {
+          for (const snap of snaps) {
+            snap.forEach((docSnap) => {
+              const w = docSnap.data() as WithdrawalRequest;
+              candidates.push({
+                amount: Number(w.amount),
+                receivingNumber: w.receivingNumber || '',
+                date: w.date || '',
+              });
+            });
+          }
+        }
+      } catch {
+        // Non-blocking: local cache still guards same browser
+      }
+    }
+
+    if (candidates.length === 0) {
+      return null;
+    }
+
+    candidates.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    return candidates[0];
+  };
+
+  const checkConsecutiveWithdrawalOnServer = async (
+    rawUsername: string,
+    rawAmount: number,
+    rawReceivingNumber: string
+  ) => {
+    const targetPhone = normalizePhoneForComparison(rawReceivingNumber);
+    const targetAmount = Number(rawAmount);
+
+    if (!targetPhone || !Number.isFinite(targetAmount) || targetAmount <= 0) {
+      return { allowed: true as const };
+    }
+
+    const latest = await getLatestWithdrawalForUser(rawUsername);
+    if (!latest) {
+      return { allowed: true as const };
+    }
+
+    const latestPhone = normalizePhoneForComparison(latest.receivingNumber);
+    const latestAmount = Number(latest.amount);
+
+    if (latestPhone === targetPhone && latestAmount === targetAmount) {
+      return {
+        allowed: false as const,
+        lastAmount: latestAmount,
+        lastReceivingNumber: latest.receivingNumber,
+      };
+    }
+
+    return { allowed: true as const };
   };
 
   const updateWithdrawalStatus = async (id: string, status: WithdrawalRequest['status']) => {
@@ -2581,7 +2801,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       verifyAdminCredentialsOnServer,
       resetAdminCredentialsOnServer,
       deposits, addDeposit, updateDepositStatus, deleteDeposit,
-      withdrawals, addWithdrawal, updateWithdrawalStatus, deleteWithdrawal,
+      withdrawals, addWithdrawal, getLatestWithdrawalForUser, checkConsecutiveWithdrawalOnServer, updateWithdrawalStatus, deleteWithdrawal,
       registrations, addRegistration, updateRegistrationStatus, deleteRegistration, deleteAllUserHistoryByUsername,
       verifiedUsers, addVerifiedUser, addMultipleVerifiedUsers, deleteVerifiedUser, verifyUsernameOnServer, verifyPasswordOnServer, checkRegistrationCooldownOnServer,
       referralCodes, addReferralCode, addMultipleReferralCodes, toggleReferralCodeStatus, deleteReferralCode, verifyReferralCodeOnServer,

@@ -172,7 +172,6 @@ let bootPromise: Promise<ActiveDatabaseInfo> | null = null;
 export function initFirebaseDatabase(): Promise<ActiveDatabaseInfo> {
   if (!bootPromise) {
     clearLegacyDomainDbOverrides();
-    void testConnection();
     bootPromise = Promise.resolve(activeInfo);
   }
   return bootPromise;

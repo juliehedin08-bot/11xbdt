@@ -66,31 +66,134 @@ const UPSTREAM_RESERVED_SLUGS = new Set([
   'help',
 ]);
 
+interface CachedReferralCodeEntry {
+  id?: string;
+  code: string;
+  codeLower: string;
+  label?: string;
+  isActive: boolean;
+  createdAt?: string;
+}
+
 let cachedReferralCodeSet = new Set<string>();
+let cachedReferralCodesList: CachedReferralCodeEntry[] = [];
 let referralCodesFetchedAt = 0;
 let referralCodesLastMissRefreshAt = 0;
+let referralCodesBackoffUntil = 0;
 
-async function fetchReferralCodeSetFromFirestore(): Promise<Set<string>> {
+let cachedPaymentSettingsData: Record<string, unknown> | null = null;
+let paymentSettingsFetchedAt = 0;
+let paymentSettingsBackoffUntil = 0;
+
+function decodeFirestoreVal(val: any): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return val.booleanValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('arrayValue' in val) {
+    const vals = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return vals.map((item: any) => decodeFirestoreVal(item));
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, unknown> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreVal(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchReferralCodeSetFromFirestore(force = false): Promise<Set<string>> {
+  const now = Date.now();
+  if (!force && now < referralCodesBackoffUntil) {
+    return cachedReferralCodeSet;
+  }
   const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     DEFAULT_FIREBASE_PROJECT_ID
   )}/databases/${encodeURIComponent(DEFAULT_FIREBASE_DB_ID || '(default)')}/documents/settings/referral_codes`;
   try {
     const res = await fetch(docUrl);
+    if (res.status === 429) {
+      referralCodesBackoffUntil = Date.now() + 60_000;
+      return cachedReferralCodeSet;
+    }
     if (!res.ok) return cachedReferralCodeSet;
     const json = (await res.json()) as any;
+    const decodedCodes = decodeFirestoreVal(json?.fields?.codes);
+    const rawCodes = Array.isArray(decodedCodes) ? decodedCodes : [];
     const nextSet = new Set<string>();
-    const values = json?.fields?.codes?.arrayValue?.values || [];
-    for (const item of values) {
-      const f = item?.mapValue?.fields;
-      const raw = (f?.codeLower?.stringValue || f?.code?.stringValue || '').trim().toLowerCase();
-      if (raw) nextSet.add(raw);
+    const nextList: CachedReferralCodeEntry[] = [];
+    for (const item of rawCodes) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      const code = String(entry.code || '').trim();
+      const codeLower = String(entry.codeLower || code).trim().toLowerCase();
+      if (!codeLower) continue;
+      nextSet.add(codeLower);
+      nextList.push({
+        id: typeof entry.id === 'string' ? entry.id : undefined,
+        code: code || codeLower,
+        codeLower,
+        label: typeof entry.label === 'string' ? entry.label : undefined,
+        isActive: entry.isActive !== false,
+        createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : undefined,
+      });
     }
     cachedReferralCodeSet = nextSet;
+    cachedReferralCodesList = nextList;
     referralCodesFetchedAt = Date.now();
+    referralCodesBackoffUntil = 0;
     return nextSet;
   } catch {
     return cachedReferralCodeSet;
   }
+}
+
+async function fetchPaymentSettingsFromFirestore(force = false): Promise<Record<string, unknown> | null> {
+  const now = Date.now();
+  if (!force && cachedPaymentSettingsData && now - paymentSettingsFetchedAt < 300_000) {
+    return cachedPaymentSettingsData;
+  }
+  if (!force && now < paymentSettingsBackoffUntil) {
+    return cachedPaymentSettingsData;
+  }
+  const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    DEFAULT_FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(DEFAULT_FIREBASE_DB_ID || '(default)')}/documents/settings/payment`;
+  try {
+    const res = await fetch(docUrl);
+    if (res.status === 429) {
+      paymentSettingsBackoffUntil = Date.now() + 60_000;
+      return cachedPaymentSettingsData;
+    }
+    if (!res.ok) return cachedPaymentSettingsData;
+    const json = (await res.json()) as { fields?: Record<string, any> };
+    const decoded: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(json?.fields || {})) {
+      decoded[k] = decodeFirestoreVal(v);
+    }
+    if (Object.keys(decoded).length > 0) {
+      cachedPaymentSettingsData = decoded;
+      paymentSettingsFetchedAt = Date.now();
+      paymentSettingsBackoffUntil = 0;
+    }
+    return cachedPaymentSettingsData;
+  } catch {
+    return cachedPaymentSettingsData;
+  }
+}
+
+async function getCachedReferralCodesList(): Promise<CachedReferralCodeEntry[]> {
+  const now = Date.now();
+  if (now - referralCodesFetchedAt > 300_000) {
+    await fetchReferralCodeSetFromFirestore();
+  }
+  return cachedReferralCodesList;
 }
 
 async function isReferralShortRoute(reqPath: string): Promise<boolean> {
@@ -100,9 +203,9 @@ async function isReferralShortRoute(reqPath: string): Promise<boolean> {
   if (UPSTREAM_RESERVED_SLUGS.has(slugLower)) return false;
 
   const now = Date.now();
-  if (now - referralCodesFetchedAt > 15000) {
+  if (now - referralCodesFetchedAt > 300_000) {
     await fetchReferralCodeSetFromFirestore();
-  } else if (!cachedReferralCodeSet.has(slugLower) && now - referralCodesLastMissRefreshAt > 2000) {
+  } else if (!cachedReferralCodeSet.has(slugLower) && now - referralCodesLastMissRefreshAt > 15_000) {
     referralCodesLastMissRefreshAt = now;
     await fetchReferralCodeSetFromFirestore();
   }
@@ -179,7 +282,7 @@ function buildTopLevelOverlaySnippet(): string {
   updateSupportWa('8801700000000');supportBtn.setAttribute('aria-label','24/7 Customer Support');
   function updateNews(t){newsText=t||newsText;var s=newsBar.querySelectorAll('.xyz-news-copy');for(var i=0;i<s.length;i++)s[i].textContent=newsText}
   updateNews(newsText);
-  function loadNews(){var tg=resolveTarget();fetch('https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(tg.projectId)+'/databases/'+encodeURIComponent(tg.databaseId||'(default)')+'/documents/settings/payment').then(function(r){return r.ok?r.json():null}).then(function(d){var f=d&&d.fields;var v=f&&f.newsTickerText&&f.newsTickerText.stringValue;if(v&&v.trim())updateNews(v.trim());var w=(f&&f.supportWhatsappNumber&&f.supportWhatsappNumber.stringValue)||(f&&f.whatsappNumber&&f.whatsappNumber.stringValue);if(w&&w.trim())updateSupportWa(w.trim())}).catch(function(){})}
+  function loadNews(){fetch('/api/public-settings').then(function(r){return r.ok?r.json():null}).then(function(d){var p=d&&d.paymentSettings;if(!p)return;var v=p.newsTickerText;if(typeof v==='string'&&v.trim())updateNews(v.trim());var w=(typeof p.supportWhatsappNumber==='string'&&p.supportWhatsappNumber.trim())||(typeof p.whatsappNumber==='string'&&p.whatsappNumber.trim());if(w)updateSupportWa(w)}).catch(function(){})}
   function ensureMounted(){if(!document.body)return false;if(!signupBtn.isConnected)document.body.appendChild(signupBtn);if(!newsBar.isConnected)document.body.appendChild(newsBar);if(!depositBtn.isConnected)document.body.appendChild(depositBtn);if(!withdrawBtn.isConnected)document.body.appendChild(withdrawBtn);if(!supportBtn.isConnected)document.body.appendChild(supportBtn);return true}
   function isHiddenContext(){var p=window.location.pathname||'/';if(p==='/login'||p.indexOf('/login/')===0)return true;var l=document.querySelector('[class*="login-module"]');if(l&&l.getBoundingClientRect().height>100)return true;var f=document.querySelectorAll('iframe');for(var i=0;i<f.length;i++){var r=f[i].getBoundingClientRect();if(r.width>=window.innerWidth*0.75&&r.height>=window.innerHeight*0.65)return true}return false}
   function isExposed(t,o,r,m){var cx=Math.round(r.left+r.width/2);var st=Math.max(r.top,m||0);var cy=Math.round(st+Math.max(1,(r.bottom-st)/2));if(cx<0||cy<0||cx>=window.innerWidth||cy>=window.innerHeight)return false;var h=document.elementFromPoint(cx,cy);return Boolean(h&&(h===o||o.contains(h)||h===t||t.contains(h)))}
@@ -208,6 +311,31 @@ export default async function handler(
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store, no-cache, must-revalidate',
       },
+    });
+  }
+
+  if (reqPath === '/api/public-settings') {
+    const [paymentSettings, referralCodes] = await Promise.all([
+      fetchPaymentSettingsFromFirestore(),
+      getCachedReferralCodesList(),
+    ]);
+    return new Response(JSON.stringify({ paymentSettings, referralCodes }), {
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, max-age=30, s-maxage=300, stale-while-revalidate=600',
+      },
+    });
+  }
+
+  if (reqPath === '/api/invalidate-public-settings') {
+    paymentSettingsFetchedAt = 0;
+    paymentSettingsBackoffUntil = 0;
+    referralCodesFetchedAt = 0;
+    referralCodesBackoffUntil = 0;
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
     });
   }
 

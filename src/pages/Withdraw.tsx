@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -18,7 +18,7 @@ import { Card, CardContent } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input, Select } from '../components/ui/Input';
 import { Modal } from '../components/ui/Modal';
-import { useAppContext } from '../context/AppContext';
+import { normalizePhoneForComparison, useAppContext } from '../context/AppContext';
 import bannerImg from '../assets/images/withdraw_banner_1789668490734.jpg.jpeg';
 
 export default function Withdraw() {
@@ -28,6 +28,8 @@ export default function Withdraw() {
     getWhatsAppUrlForWithdrawal,
     paymentSettings,
     verifyPasswordOnServer,
+    getLatestWithdrawalForUser,
+    checkConsecutiveWithdrawalOnServer,
     supportWhatsAppUrl,
   } = useAppContext();
 
@@ -49,10 +51,73 @@ export default function Withdraw() {
   });
   
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [latestWithdrawal, setLatestWithdrawal] = useState<{
+    amount: number;
+    receivingNumber: string;
+    date: string;
+  } | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<{
+    amount: number;
+    receivingNumber: string;
+  } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successModalOpen, setSuccessModalOpen] = useState(false);
   const [newRequestId, setNewRequestId] = useState('');
   const [lastWdData, setLastWdData] = useState<any>(null);
+
+  useEffect(() => {
+    if (!isPasswordVerified) {
+      setLatestWithdrawal(null);
+      return;
+    }
+    const cleanUser = formData.username.trim();
+    if (!cleanUser) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      getLatestWithdrawalForUser(cleanUser)
+        .then((latest) => {
+          if (!cancelled) {
+            setLatestWithdrawal(latest);
+          }
+        })
+        .catch(() => {});
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isPasswordVerified, formData.username]);
+
+  const liveDuplicateMatch = useMemo(() => {
+    if (!latestWithdrawal) return null;
+    const currentPhone = normalizePhoneForComparison(formData.receivingNumber);
+    const lastPhone = normalizePhoneForComparison(latestWithdrawal.receivingNumber);
+    const currentAmount = Number(formData.amount);
+    const lastAmount = Number(latestWithdrawal.amount);
+
+    if (
+      !currentPhone ||
+      !lastPhone ||
+      !Number.isFinite(currentAmount) ||
+      currentAmount <= 0
+    ) {
+      return null;
+    }
+
+    if (currentPhone === lastPhone && currentAmount === lastAmount) {
+      return {
+        amount: lastAmount,
+        receivingNumber: latestWithdrawal.receivingNumber,
+      };
+    }
+
+    return null;
+  }, [latestWithdrawal, formData.amount, formData.receivingNumber]);
+
+  const activeDuplicateWarning = duplicateWarning || liveDuplicateMatch;
 
   const handleVerifySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,6 +174,8 @@ export default function Withdraw() {
     setVerifiedAccountName(null);
     setVerifyPasswordInput('');
     setVerifyError(null);
+    setLatestWithdrawal(null);
+    setDuplicateWarning(null);
     setFormData((prev) => ({ ...prev, username: '' }));
   };
 
@@ -128,6 +195,7 @@ export default function Withdraw() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setDuplicateWarning(null);
     if (!isPasswordVerified) {
       toast.error('প্রথমে পাসওয়ার্ড ভেরিফাই করুন');
       return;
@@ -137,9 +205,37 @@ export default function Withdraw() {
       return;
     }
 
+    if (liveDuplicateMatch) {
+      setDuplicateWarning(liveDuplicateMatch);
+      toast.error('একই মোবাইল নাম্বার এবং একই টাকার পরিমাণ দিয়ে পরপর দুইবার উইথড্রো রিকোয়েস্ট পাঠানো যাবে না!');
+      return;
+    }
+
     setIsSubmitting(true);
     
     try {
+      const dupCheck = await checkConsecutiveWithdrawalOnServer(
+        formData.username,
+        Number(formData.amount),
+        formData.receivingNumber
+      );
+
+      if (!dupCheck.allowed) {
+        const blockedInfo = {
+          amount: dupCheck.lastAmount ?? Number(formData.amount),
+          receivingNumber: dupCheck.lastReceivingNumber || formData.receivingNumber.trim(),
+        };
+        setLatestWithdrawal({
+          amount: blockedInfo.amount,
+          receivingNumber: blockedInfo.receivingNumber,
+          date: new Date().toISOString(),
+        });
+        setDuplicateWarning(blockedInfo);
+        toast.error('একই মোবাইল নাম্বার এবং একই টাকার পরিমাণ দিয়ে পরপর দুইবার উইথড্রো রিকোয়েস্ট পাঠানো যাবে না!');
+        setIsSubmitting(false);
+        return;
+      }
+
       const wdPayload = {
         username: formData.username.trim(),
         gamingId: 'N/A',
@@ -150,8 +246,14 @@ export default function Withdraw() {
       };
 
       const id = await addWithdrawal(wdPayload);
+      const nowIso = new Date().toISOString();
+      setLatestWithdrawal({
+        amount: wdPayload.amount,
+        receivingNumber: wdPayload.receivingNumber,
+        date: nowIso,
+      });
       setNewRequestId(id);
-      setLastWdData({ ...wdPayload, id, status: 'Pending', date: new Date().toISOString() });
+      setLastWdData({ ...wdPayload, id, status: 'Pending', date: nowIso });
       setIsSubmitting(false);
       setSuccessModalOpen(true);
       toast.success('উইথড্র রিকোয়েস্ট সফলভাবে জমা হয়েছে');
@@ -387,7 +489,10 @@ export default function Withdraw() {
                       label="Gaming Username *"
                       placeholder="Enter your username"
                       value={formData.username}
-                      onChange={(e) => setFormData({ ...formData, username: e.target.value })}
+                      onChange={(e) => {
+                        setFormData({ ...formData, username: e.target.value });
+                        if (duplicateWarning) setDuplicateWarning(null);
+                      }}
                       error={errors.username}
                     />
                     <Input
@@ -395,7 +500,10 @@ export default function Withdraw() {
                       type="number"
                       placeholder="e.g. 1000"
                       value={formData.amount}
-                      onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
+                      onChange={(e) => {
+                        setFormData({ ...formData, amount: e.target.value });
+                        if (duplicateWarning) setDuplicateWarning(null);
+                      }}
                       error={errors.amount}
                     />
                     <Select
@@ -412,7 +520,10 @@ export default function Withdraw() {
                       label="Receiving Number *"
                       placeholder="Where should we send money?"
                       value={formData.receivingNumber}
-                      onChange={(e) => setFormData({ ...formData, receivingNumber: e.target.value })}
+                      onChange={(e) => {
+                        setFormData({ ...formData, receivingNumber: e.target.value });
+                        if (duplicateWarning) setDuplicateWarning(null);
+                      }}
                       error={errors.receivingNumber}
                     />
                   </div>
@@ -420,6 +531,28 @@ export default function Withdraw() {
                   <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-2.5 md:p-3 text-[11px] md:text-sm text-yellow-800 leading-relaxed">
                     <strong>গুরুত্বপূর্ণ:</strong> উত্তোলন (Withdrawal) ম্যানুয়ালি প্রসেস করা হয়। দয়া করে নিশ্চিত করুন যে আপনার রিসিভিং নাম্বারটি সঠিক আছে।
                   </div>
+
+                  {activeDuplicateWarning && (
+                    <div
+                      role="alert"
+                      data-testid="duplicate-withdrawal-warning"
+                      className="rounded-xl p-3.5 md:p-4 bg-red-50 border-2 border-red-300 text-red-800 shadow-sm"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <AlertCircle size={18} className="text-red-600 shrink-0 mt-0.5" />
+                        <div className="space-y-1 text-xs md:text-sm">
+                          <p className="font-black text-red-700">
+                            সতর্কবার্তা: পরপর একই তথ্য দিয়ে উইথড্রো রিকোয়েস্ট পাঠানো যাবে না!
+                          </p>
+                          <p className="font-medium leading-relaxed">
+                            আপনি ইতোমধ্যে <span className="font-bold">{activeDuplicateWarning.receivingNumber}</span> নাম্বারে{' '}
+                            <span className="font-bold">৳{activeDuplicateWarning.amount}</span> টাকার একটি উইথড্রো রিকোয়েস্ট পাঠিয়েছেন।
+                            অনুগ্রহ করে মোবাইল নাম্বার অথবা টাকার পরিমাণ পরিবর্তন করে আবার চেষ্টা করুন।
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   
                   <Button type="submit" size="lg" fullWidth disabled={isSubmitting} className="!bg-[#FFCC00] hover:!bg-[#eab308] !text-black font-black tracking-wider text-sm md:text-lg py-2.5 md:py-4 rounded-lg md:rounded-xl mt-2 md:mt-4 border-none shadow-lg hover:shadow-xl h-auto transition-all active:scale-[0.99]">
                     {isSubmitting ? 'SUBMITTING...' : 'SUBMIT WITHDRAWAL REQUEST'}
