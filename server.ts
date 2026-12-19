@@ -909,11 +909,38 @@ async function startServer() {
           ? { actions: body.actions.slice(0, 3) }
           : {}),
       };
-      const upstream = await fetch(targetServer, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const rawToken = typeof body.authToken === 'string' ? body.authToken.trim().replace(/\s+/g, '') : '';
+      const authToken =
+        rawToken && rawToken.length <= 256 && /^[A-Za-z0-9._~+/=-]+$/.test(rawToken)
+          ? rawToken
+          : '';
+      const upstreamHeaders: Record<string, string> = {
+        'content-type': 'application/json',
+        ...(authToken ? { authorization: `Bearer ${authToken}` } : {}),
+      };
+      const payloadJson = JSON.stringify(payload);
+      let upstream: globalThis.Response | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          upstream = await fetch(targetServer, {
+            method: 'POST',
+            headers: upstreamHeaders,
+            body: payloadJson,
+          });
+          if (upstream.ok || (upstream.status !== 429 && upstream.status < 500)) {
+            break;
+          }
+        } catch (fetchErr) {
+          lastErr = fetchErr;
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+      if (!upstream) {
+        throw lastErr instanceof Error ? lastErr : new Error('ntfy upstream unreachable');
+      }
       if (upstream.ok) {
         res.setHeader('Cache-Control', 'no-store');
         res.json({ success: true });

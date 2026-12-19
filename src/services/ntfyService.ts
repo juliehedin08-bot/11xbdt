@@ -43,9 +43,23 @@ function buildUsernamePasswordActions(
   ].filter((a): a is NtfyCopyAction => a !== null);
 }
 
+const NTFY_RETRY_DELAYS_MS = [600, 1400, 2600, 4000];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeAuthToken(raw?: string): string {
+  const cleaned = String(raw ?? '').trim().replace(/\s+/g, '');
+  if (!cleaned || cleaned.length > 256 || !/^[A-Za-z0-9._~+/=-]+$/.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
 export async function sendNtfyNotification(
   payload: NtfyMessagePayload,
-  config?: { topic?: string; serverUrl?: string }
+  config?: { topic?: string; serverUrl?: string; authToken?: string }
 ): Promise<NtfySendResult> {
   const topic = config?.topic?.trim();
   if (!topic) {
@@ -54,6 +68,7 @@ export async function sendNtfyNotification(
 
   const rawServer = (config?.serverUrl || DEFAULT_NTFY_SERVER_URL).trim();
   const baseUrl = (rawServer || DEFAULT_NTFY_SERVER_URL).replace(/\/+$/, '');
+  const authToken = normalizeAuthToken(config?.authToken);
   const actions = (payload.actions || []).slice(0, 3);
 
   const requestBody = {
@@ -65,41 +80,80 @@ export async function sendNtfyNotification(
     ...(actions.length > 0 ? { actions } : {}),
   };
 
-  // Primary: same-origin server-side relay (avoids ntfy.sh 403 Origin block on custom/Pages domains)
-  try {
-    const relayRes = await fetch('/api/ntfy-send', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        ...requestBody,
-        serverUrl: baseUrl,
-      }),
-    });
+  const relayBodyJson = JSON.stringify({
+    ...requestBody,
+    serverUrl: baseUrl,
+    ...(authToken ? { authToken } : {}),
+  });
 
-    if (relayRes.ok) {
-      return { success: true };
-    }
+  // keepalive helps ensure the request completes even if the user navigates away quickly
+  const useKeepalive = relayBodyJson.length < 60000;
 
-    if (relayRes.status !== 404 && relayRes.status !== 405) {
+  // Primary: same-origin server-side relay with retries for transient 429/5xx/network issues
+  let lastErrorMessage = '';
+  let relayUnavailable = false;
+
+  for (let attempt = 0; attempt <= NTFY_RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      const relayRes = await fetch('/api/ntfy-send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: relayBodyJson,
+        ...(useKeepalive ? { keepalive: true } : {}),
+      });
+
+      if (relayRes.ok) {
+        return { success: true };
+      }
+
+      if (relayRes.status === 404 || relayRes.status === 405) {
+        relayUnavailable = true;
+        break;
+      }
+
       const relayJson = await relayRes.json().catch(() => null);
-      return {
-        success: false,
-        message: relayJson?.message || `HTTP ${relayRes.status}`,
-      };
+      const msg = relayJson?.message || `HTTP ${relayRes.status}`;
+      lastErrorMessage =
+        relayRes.status === 429
+          ? `ntfy কোটা/রেট লিমিট (429): ${msg}`
+          : msg;
+
+      const isRetryable = relayRes.status === 429 || relayRes.status >= 500;
+      if (!isRetryable || attempt === NTFY_RETRY_DELAYS_MS.length) {
+        return {
+          success: false,
+          message: lastErrorMessage,
+        };
+      }
+    } catch (err: any) {
+      lastErrorMessage = err?.message || 'নেটওয়ার্ক এরর';
+      if (attempt === NTFY_RETRY_DELAYS_MS.length) {
+        relayUnavailable = true;
+        break;
+      }
     }
-  } catch {
-    // Relay unavailable; fall through to direct fetch
+
+    await sleep(NTFY_RETRY_DELAYS_MS[attempt]);
   }
 
-  // Fallback: direct POST (works on environments without /api/ntfy-send)
+  if (!relayUnavailable) {
+    return {
+      success: false,
+      message: lastErrorMessage || 'ntfy পাঠানো যায়নি',
+    };
+  }
+
+  // Fallback: direct POST (only when /api/ntfy-send route does not exist)
   try {
+    const directHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+    };
     const response = await fetch(baseUrl, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: directHeaders,
       body: JSON.stringify(requestBody),
     });
 
@@ -116,7 +170,7 @@ export async function sendNtfyNotification(
     console.error('ntfy notification error:', err);
     return {
       success: false,
-      message: err?.message || 'নেটওয়ার্ক এরর',
+      message: lastErrorMessage || err?.message || 'নেটওয়ার্ক এরর',
     };
   }
 }

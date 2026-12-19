@@ -15,6 +15,7 @@ export const SecretNtfyModal: React.FC<SecretNtfyModalProps> = ({ isOpen, onClos
   const [enabled, setEnabled] = useState(ntfySettings.enabled);
   const [topic, setTopic] = useState(ntfySettings.topic);
   const [serverUrl, setServerUrl] = useState(ntfySettings.serverUrl || DEFAULT_NTFY_SERVER_URL);
+  const [authToken, setAuthToken] = useState(ntfySettings.authToken || '');
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [copiedTopic, setCopiedTopic] = useState(false);
@@ -24,6 +25,7 @@ export const SecretNtfyModal: React.FC<SecretNtfyModalProps> = ({ isOpen, onClos
       setEnabled(ntfySettings.enabled);
       setTopic(ntfySettings.topic);
       setServerUrl(ntfySettings.serverUrl || DEFAULT_NTFY_SERVER_URL);
+      setAuthToken(ntfySettings.authToken || '');
     }
   }, [isOpen, ntfySettings]);
 
@@ -70,12 +72,19 @@ export const SecretNtfyModal: React.FC<SecretNtfyModalProps> = ({ isOpen, onClos
         {
           topic: cleanTopic,
           serverUrl: serverUrl.trim() || DEFAULT_NTFY_SERVER_URL,
+          authToken: authToken.trim().replace(/\s+/g, ''),
         }
       );
       if (res.success) {
         toast.success('সফল! সাবস্ক্রাইব করা সব ফোনে নোটিফিকেশন গেছে।', { id: toastId });
       } else {
-        toast.error(`পাঠানো যায়নি: ${res.message}`, { id: toastId });
+        const isQuota = String(res.message || '').includes('429');
+        toast.error(
+          isQuota
+            ? 'ntfy দৈনিক IP লিমিট (429) পূর্ণ হয়েছে। স্থায়ী সমাধানের জন্য নিচে Access Token (tk_...) দিন।'
+            : `পাঠানো যায়নি: ${res.message}`,
+          { id: toastId, duration: isQuota ? 6000 : 4000 }
+        );
       }
     } catch (err: any) {
       toast.error(err?.message || 'সমস্যা হয়েছে', { id: toastId });
@@ -97,6 +106,7 @@ export const SecretNtfyModal: React.FC<SecretNtfyModalProps> = ({ isOpen, onClos
         enabled,
         topic: cleanTopic,
         serverUrl: serverUrl.trim() || DEFAULT_NTFY_SERVER_URL,
+        authToken: authToken.trim().replace(/\s+/g, ''),
       });
       toast.success('গোপন ntfy চ্যানেল সংরক্ষিত হয়েছে!');
       onClose();
@@ -198,6 +208,23 @@ export const SecretNtfyModal: React.FC<SecretNtfyModalProps> = ({ isOpen, onClos
               placeholder="https://ntfy.sh"
               className="w-full px-3 py-2 rounded-xl border border-white/10 bg-black/40 text-xs font-mono text-gray-300 focus:outline-none focus:ring-1 focus:ring-emerald-400"
             />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[11px] font-semibold text-gray-400">
+              Access Token (ঐচ্ছিক - Cloudflare 429 লিমিট এড়াতে)
+            </label>
+            <input
+              type="password"
+              value={authToken}
+              onChange={(e) => setAuthToken(e.target.value)}
+              placeholder="tk_..."
+              autoComplete="off"
+              className="w-full px-3 py-2 rounded-xl border border-white/10 bg-black/40 text-xs font-mono text-gray-300 placeholder:text-gray-600 focus:outline-none focus:ring-1 focus:ring-emerald-400"
+            />
+            <p className="text-[10px] text-gray-500 leading-relaxed">
+              ফ্রি ntfy.sh অ্যাকাউন্ট খুলে Account → Access tokens থেকে <span className="font-mono text-gray-400">tk_...</span> টোকেন এনে বসালে Cloudflare IP-এর ৪২৯ লিমিটে মেসেজ আর কখনো আটকাবে না।
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-white/10">

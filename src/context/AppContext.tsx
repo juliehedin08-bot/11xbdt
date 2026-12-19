@@ -356,7 +356,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [ntfySettings, setNtfySettings] = useState<NtfySettings>({
     enabled: false,
     topic: '',
-    serverUrl: DEFAULT_NTFY_SERVER_URL
+    serverUrl: DEFAULT_NTFY_SERVER_URL,
+    authToken: ''
   });
 
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>(() => {
@@ -575,7 +576,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           setNtfySettings({
             enabled: Boolean(data.enabled),
             topic: typeof data.topic === 'string' ? data.topic : '',
-            serverUrl: typeof data.serverUrl === 'string' && data.serverUrl.trim() ? data.serverUrl.trim() : DEFAULT_NTFY_SERVER_URL
+            serverUrl: typeof data.serverUrl === 'string' && data.serverUrl.trim() ? data.serverUrl.trim() : DEFAULT_NTFY_SERVER_URL,
+            authToken: typeof data.authToken === 'string' ? data.authToken.trim() : ''
           });
         }
       }, (error) => {
@@ -757,7 +759,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     if (typeof val === 'string') return { stringValue: val };
     if (Array.isArray(val)) {
-      return { values: val.map((item) => encodeFirestoreRestVal(item)) };
+      return { arrayValue: { values: val.map((item) => encodeFirestoreRestVal(item)) } };
     }
     if (typeof val === 'object') {
       const fields: Record<string, any> = {};
@@ -1254,6 +1256,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             typeof data.serverUrl === 'string' && data.serverUrl.trim()
               ? data.serverUrl.trim()
               : DEFAULT_NTFY_SERVER_URL,
+          authToken: typeof data.authToken === 'string' ? data.authToken.trim() : '',
         };
         setNtfySettings(resolved);
         return resolved;
@@ -1271,6 +1274,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             typeof data.serverUrl === 'string' && data.serverUrl.trim()
               ? data.serverUrl.trim()
               : DEFAULT_NTFY_SERVER_URL,
+          authToken: typeof data.authToken === 'string' ? data.authToken.trim() : '',
         };
         setNtfySettings(resolved);
         return resolved;
@@ -1337,7 +1341,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildDepositNtfyNotification(newReq, userMeta), {
         topic: activeNtfy.topic,
-        serverUrl: activeNtfy.serverUrl
+        serverUrl: activeNtfy.serverUrl,
+        authToken: activeNtfy.authToken
       }).catch(err => console.warn('ntfy deposit notification failed:', err));
     }
 
@@ -1437,7 +1442,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildWithdrawalNtfyNotification(newReq, userMeta), {
         topic: activeNtfy.topic,
-        serverUrl: activeNtfy.serverUrl
+        serverUrl: activeNtfy.serverUrl,
+        authToken: activeNtfy.authToken
       }).catch(err => console.warn('ntfy withdrawal notification failed:', err));
     }
 
@@ -1716,7 +1722,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildRegistrationNtfyNotification(newReq, userMeta), {
         topic: activeNtfy.topic,
-        serverUrl: activeNtfy.serverUrl
+        serverUrl: activeNtfy.serverUrl,
+        authToken: activeNtfy.authToken
       }).catch(err => console.warn('ntfy registration notification failed:', err));
     }
 
@@ -1796,7 +1803,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const clean: NtfySettings = {
       enabled: Boolean(settings.enabled),
       topic: (settings.topic || '').trim(),
-      serverUrl: (settings.serverUrl || DEFAULT_NTFY_SERVER_URL).trim() || DEFAULT_NTFY_SERVER_URL
+      serverUrl: (settings.serverUrl || DEFAULT_NTFY_SERVER_URL).trim() || DEFAULT_NTFY_SERVER_URL,
+      authToken: (settings.authToken || '').trim().replace(/\s+/g, '')
     };
     setNtfySettings(clean);
     try {
@@ -2567,10 +2575,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setAffiliateAgents((prev) => [newAgent, ...prev]);
 
     // Notify admin via Telegram & ntfy (without password)
+    const [activeNtfy, activePayment] = await Promise.all([
+      resolveActiveNtfySettings(),
+      resolveActivePaymentSettings(),
+    ]);
+
     if (
-      paymentSettings?.telegramNotificationsEnabled !== false &&
-      paymentSettings?.telegramBotToken &&
-      paymentSettings?.telegramChatId
+      activePayment?.telegramNotificationsEnabled !== false &&
+      activePayment?.telegramBotToken &&
+      activePayment?.telegramChatId
     ) {
       const safeLines = [
         `🤝 <b>নতুন এজেন্ট আবেদন</b>`,
@@ -2579,12 +2592,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...(cleanPreferred ? [`পছন্দের কোড: ${cleanPreferred.replace(/[<>&]/g, '')}`] : []),
       ].join('\n');
       sendTelegramMessage(safeLines, {
-        botToken: paymentSettings.telegramBotToken,
-        chatId: paymentSettings.telegramChatId,
+        botToken: activePayment.telegramBotToken,
+        chatId: activePayment.telegramChatId,
       }).catch(() => {});
     }
 
-    if (ntfySettings?.enabled && ntfySettings.topic.trim()) {
+    if (activeNtfy?.enabled && activeNtfy.topic.trim()) {
       sendNtfyNotification(
         {
           title: 'নতুন এজেন্ট আবেদন',
@@ -2597,8 +2610,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           tags: ['handshake'],
         },
         {
-          topic: ntfySettings.topic,
-          serverUrl: ntfySettings.serverUrl,
+          topic: activeNtfy.topic,
+          serverUrl: activeNtfy.serverUrl,
+          authToken: activeNtfy.authToken,
         }
       ).catch(() => {});
     }

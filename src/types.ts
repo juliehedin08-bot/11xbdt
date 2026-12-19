@@ -145,6 +145,7 @@ export interface NtfySettings {
   enabled: boolean;
   topic: string;
   serverUrl?: string;
+  authToken?: string;
 }
 
 export interface AdminAuthRecord {
