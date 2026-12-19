@@ -191,6 +191,7 @@ interface AppContextType {
   getWhatsAppUrlForRegistration: (reg: UserRegistration) => string;
   activateFullSync: () => void;
   syncRouteScope: (pathname: string) => void;
+  refreshAdminCollectionsFromServer: () => Promise<void>;
   findRequestByIdOnServer: (id: string) => Promise<
     | (DepositRequest & { type: 'Deposit' })
     | (WithdrawalRequest & { type: 'Withdrawal' })
@@ -479,6 +480,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setDeposits(list);
       }, (error) => {
         console.warn('Firestore deposits subscription notice:', error);
+        void fetchCollectionViaRest<DepositRequest>('deposits', 'date')
+          .then((list) => setDeposits(list))
+          .catch(() => {});
       });
       return () => unsubscribe();
     } catch (e) {
@@ -499,6 +503,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setWithdrawals(list);
       }, (error) => {
         console.warn('Firestore withdrawals subscription notice:', error);
+        void fetchCollectionViaRest<WithdrawalRequest>('withdrawals', 'date')
+          .then((list) => setWithdrawals(list))
+          .catch(() => {});
       });
       return () => unsubscribe();
     } catch (e) {
@@ -519,6 +526,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setRegistrations(list);
       }, (error) => {
         console.warn('Firestore registrations subscription notice:', error);
+        void fetchCollectionViaRest<UserRegistration>('registrations', 'date')
+          .then((list) => setRegistrations(list))
+          .catch(() => {});
       });
       return () => unsubscribe();
     } catch (e) {
@@ -735,6 +745,191 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     return undefined;
   };
+
+  const encodeFirestoreRestVal = (val: unknown): Record<string, any> => {
+    if (val === null || val === undefined) return { nullValue: null };
+    if (typeof val === 'boolean') return { booleanValue: val };
+    if (typeof val === 'number') {
+      if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+        return { integerValue: String(val) };
+      }
+      return { doubleValue: val };
+    }
+    if (typeof val === 'string') return { stringValue: val };
+    if (Array.isArray(val)) {
+      return { values: val.map((item) => encodeFirestoreRestVal(item)) };
+    }
+    if (typeof val === 'object') {
+      const fields: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (v !== undefined) fields[k] = encodeFirestoreRestVal(v);
+      }
+      return { mapValue: { fields } };
+    }
+    return { stringValue: String(val) };
+  };
+
+  const getFirestoreRestBaseUrl = () => {
+    const projectId = encodeURIComponent(DEFAULT_FIREBASE_CONFIG.projectId);
+    const dbId = encodeURIComponent(DEFAULT_FIREBASE_CONFIG.firestoreDatabaseId || '(default)');
+    return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${dbId}/documents`;
+  };
+
+  const fetchDocViaRest = async (col: string, docId: string): Promise<Record<string, unknown> | null> => {
+    const url = `${getFirestoreRestBaseUrl()}/${encodeURIComponent(col)}/${encodeURIComponent(docId)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`REST GET ${col}/${docId} failed (${res.status})`);
+      const json = (await res.json()) as { fields?: Record<string, any> };
+      const decoded: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(json?.fields || {})) {
+        decoded[k] = decodeFirestoreRestVal(v);
+      }
+      return decoded;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const fetchCollectionViaRest = async <T,>(
+    collectionId: string,
+    orderByField?: string
+  ): Promise<T[]> => {
+    const url = `${getFirestoreRestBaseUrl()}:runQuery`;
+    const structuredQuery: Record<string, any> = {
+      from: [{ collectionId }],
+    };
+    if (orderByField) {
+      structuredQuery.orderBy = [{ field: { fieldPath: orderByField }, direction: 'DESCENDING' }];
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ structuredQuery }),
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        throw new Error(`REST query ${collectionId} failed (${res.status})`);
+      }
+      const rows = (await res.json()) as Array<{ document?: { fields?: Record<string, any> } }>;
+      const list: T[] = [];
+      for (const row of rows) {
+        const fields = row?.document?.fields;
+        if (!fields) continue;
+        const decoded: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(fields)) {
+          decoded[k] = decodeFirestoreRestVal(v);
+        }
+        list.push(decoded as T);
+      }
+      return list;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const saveFirestoreDocWithFallback = async (
+    collectionId: string,
+    docId: string,
+    data: Record<string, unknown>
+  ): Promise<void> => {
+    const cleanData: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (v !== undefined) cleanData[k] = v;
+    }
+
+    // Primary: Firestore SDK write with bounded timeout
+    try {
+      await Promise.race([
+        setDoc(doc(db, collectionId, docId), cleanData),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('FIRESTORE_WRITE_TIMEOUT')), 7000)
+        ),
+      ]);
+      return;
+    } catch (sdkErr) {
+      console.warn(`Firestore SDK write failed for ${collectionId}/${docId}, trying HTTPS REST fallback:`, sdkErr);
+      if (isQuotaError(sdkErr)) {
+        throw sdkErr;
+      }
+    }
+
+    // Fallback: direct HTTPS Firestore REST PATCH (bypasses stuck/dropped WebChannel transport)
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(cleanData)) {
+      fields[k] = encodeFirestoreRestVal(v);
+    }
+    const url = `${getFirestoreRestBaseUrl()}/${encodeURIComponent(collectionId)}/${encodeURIComponent(docId)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Firestore REST write failed (${res.status}): ${errText}`);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const refreshAdminCollectionsFromServer = React.useCallback(async () => {
+    const [depRes, wdRes, regRes, verRes] = await Promise.allSettled([
+      fetchCollectionViaRest<DepositRequest>('deposits', 'date'),
+      fetchCollectionViaRest<WithdrawalRequest>('withdrawals', 'date'),
+      fetchCollectionViaRest<UserRegistration>('registrations', 'date'),
+      fetchCollectionViaRest<VerifiedUser>('verified_users', 'createdAt'),
+    ]);
+    if (depRes.status === 'fulfilled') setDeposits(depRes.value);
+    if (wdRes.status === 'fulfilled') setWithdrawals(wdRes.value);
+    if (regRes.status === 'fulfilled') setRegistrations(regRes.value);
+    if (verRes.status === 'fulfilled') setVerifiedUsers(verRes.value);
+  }, []);
+
+  // Admin live recovery: pull fresh lists when returning to tab or reconnecting online
+  useEffect(() => {
+    if (!isAdmin) return;
+    let lastHiddenAt = 0;
+
+    // Kick off a single immediate REST hydrate shortly after admin login so panel never appears blank
+    const initTimer = window.setTimeout(() => {
+      void refreshAdminCollectionsFromServer().catch(() => {});
+    }, 1500);
+
+    const handleOnline = () => {
+      void refreshAdminCollectionsFromServer().catch(() => {});
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        if (!lastHiddenAt || Date.now() - lastHiddenAt > 15000) {
+          void refreshAdminCollectionsFromServer().catch(() => {});
+        }
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isAdmin, refreshAdminCollectionsFromServer]);
 
   const fetchAdminAuthRecord = async (): Promise<Partial<AdminAuthRecord> | null> => {
     const authRef = doc(db, 'settings', 'admin_auth');
@@ -1046,9 +1241,29 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return ntfySettings;
     }
     try {
-      const snap = await getDoc(doc(db, 'settings', 'ntfy_push'));
-      if (snap.exists()) {
+      const snap = await Promise.race([
+        getDoc(doc(db, 'settings', 'ntfy_push')),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
+      if (snap && snap.exists()) {
         const data = snap.data() as Partial<NtfySettings>;
+        const resolved: NtfySettings = {
+          enabled: Boolean(data.enabled),
+          topic: typeof data.topic === 'string' ? data.topic : '',
+          serverUrl:
+            typeof data.serverUrl === 'string' && data.serverUrl.trim()
+              ? data.serverUrl.trim()
+              : DEFAULT_NTFY_SERVER_URL,
+        };
+        setNtfySettings(resolved);
+        return resolved;
+      }
+    } catch {
+      // Fall through to direct HTTPS REST lookup
+    }
+    try {
+      const data = (await fetchDocViaRest('settings', 'ntfy_push')) as Partial<NtfySettings> | null;
+      if (data) {
         const resolved: NtfySettings = {
           enabled: Boolean(data.enabled),
           topic: typeof data.topic === 'string' ? data.topic : '',
@@ -1066,6 +1281,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return ntfySettings;
   };
 
+  const resolveActivePaymentSettings = async (): Promise<PaymentSettings> => {
+    if (paymentSettings?.telegramBotToken && paymentSettings?.telegramChatId) {
+      return paymentSettings;
+    }
+    try {
+      const data = (await fetchDocViaRest('settings', 'payment')) as Partial<PaymentSettings> | null;
+      if (data) {
+        const merged = { ...paymentSettings, ...data } as PaymentSettings;
+        setPaymentSettings(merged);
+        writeLocalCache(CACHE_PAYMENT_KEY, merged);
+        return merged;
+      }
+    } catch {
+      // Non-blocking
+    }
+    return paymentSettings;
+  };
+
   // Add Deposit
   const addDeposit = async (req: Omit<DepositRequest, 'id' | 'status' | 'date'>): Promise<string> => {
     const id = `DEP-${Math.floor(10000 + Math.random() * 90000)}`;
@@ -1076,35 +1309,31 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       date: new Date().toISOString()
     };
 
-    // Optimistic local update
-    setDeposits(prev => [newReq, ...prev]);
+    // Save to Firestore (SDK with automatic HTTPS REST fallback so requests never vanish from Admin Panel)
+    await saveFirestoreDocWithFallback('deposits', id, newReq as unknown as Record<string, unknown>);
 
-    // Save to Firestore
-    try {
-      await setDoc(doc(db, 'deposits', id), newReq);
-    } catch (err) {
-      console.error('Failed to save deposit to Firestore:', err);
-    }
+    // Update local state after confirmed persistence
+    setDeposits(prev => [newReq, ...prev.filter(d => d.id !== id)]);
 
-    const [userMeta, activeNtfy] = await Promise.all([
+    const [userMeta, activeNtfy, activePayment] = await Promise.all([
       resolveNotificationUserMeta(newReq.username),
       resolveActiveNtfySettings(),
+      resolveActivePaymentSettings(),
     ]);
 
-    // Note: Do not auto-open WhatsApp for deposit; user stays in app to view status
     // Send Telegram Notification
     if (
-      paymentSettings?.telegramNotificationsEnabled !== false &&
-      paymentSettings?.telegramBotToken &&
-      paymentSettings?.telegramChatId
+      activePayment?.telegramNotificationsEnabled !== false &&
+      activePayment?.telegramBotToken &&
+      activePayment?.telegramChatId
     ) {
       sendTelegramMessage(buildDepositTelegramNotification(newReq, userMeta), {
-        botToken: paymentSettings.telegramBotToken,
-        chatId: paymentSettings.telegramChatId
+        botToken: activePayment.telegramBotToken,
+        chatId: activePayment.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
     }
 
-    // Send ntfy Push Notification (multi-device live push)
+    // Send ntfy Push Notification (multi-device live push via server relay)
     if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildDepositNtfyNotification(newReq, userMeta), {
         topic: activeNtfy.topic,
@@ -1113,8 +1342,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // 24/7 Google Apps Script Auto-Sync Webhook (if configured)
-    if (paymentSettings?.googleAppsScriptEnabled && paymentSettings?.googleAppsScriptUrl) {
-      postToAppsScriptWebhook(paymentSettings.googleAppsScriptUrl, {
+    if (activePayment?.googleAppsScriptEnabled && activePayment?.googleAppsScriptUrl) {
+      postToAppsScriptWebhook(activePayment.googleAppsScriptUrl, {
         type: 'deposit',
         item: { ...newReq, dateFormatted: formatDhakaTime(newReq.date) }
       }).catch(() => {});
@@ -1163,8 +1392,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       date: new Date().toISOString()
     };
 
-    // Optimistic local update
-    setWithdrawals(prev => [newReq, ...prev]);
+    // Save to Firestore (SDK with automatic HTTPS REST fallback so requests never vanish from Admin Panel)
+    await saveFirestoreDocWithFallback('withdrawals', id, newReq as unknown as Record<string, unknown>);
+
+    // Update local state after confirmed persistence
+    setWithdrawals(prev => [newReq, ...prev.filter(w => w.id !== id)]);
 
     // Save latest withdrawal record locally for consecutive duplicate prevention
     const cleanUserLower = newReq.username.trim().toLowerCase();
@@ -1183,32 +1415,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     lastMap.__device__ = lastEntry;
     writeLocalCache(CACHE_LAST_WITHDRAWAL_KEY, lastMap);
 
-    // Save to Firestore
-    try {
-      await setDoc(doc(db, 'withdrawals', id), newReq);
-    } catch (err) {
-      console.error('Failed to save withdrawal to Firestore:', err);
-    }
-
-    const [userMeta, activeNtfy] = await Promise.all([
+    const [userMeta, activeNtfy, activePayment] = await Promise.all([
       resolveNotificationUserMeta(newReq.username),
       resolveActiveNtfySettings(),
+      resolveActivePaymentSettings(),
     ]);
 
-    // Note: Do not auto-open WhatsApp for withdrawal; user stays in app to view status
     // Send Telegram Notification
     if (
-      paymentSettings?.telegramNotificationsEnabled !== false &&
-      paymentSettings?.telegramBotToken &&
-      paymentSettings?.telegramChatId
+      activePayment?.telegramNotificationsEnabled !== false &&
+      activePayment?.telegramBotToken &&
+      activePayment?.telegramChatId
     ) {
       sendTelegramMessage(buildWithdrawalTelegramNotification(newReq, userMeta), {
-        botToken: paymentSettings.telegramBotToken,
-        chatId: paymentSettings.telegramChatId
+        botToken: activePayment.telegramBotToken,
+        chatId: activePayment.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
     }
 
-    // Send ntfy Push Notification (multi-device live push)
+    // Send ntfy Push Notification (multi-device live push via server relay)
     if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildWithdrawalNtfyNotification(newReq, userMeta), {
         topic: activeNtfy.topic,
@@ -1217,8 +1442,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // 24/7 Google Apps Script Auto-Sync Webhook (if configured)
-    if (paymentSettings?.googleAppsScriptEnabled && paymentSettings?.googleAppsScriptUrl) {
-      postToAppsScriptWebhook(paymentSettings.googleAppsScriptUrl, {
+    if (activePayment?.googleAppsScriptEnabled && activePayment?.googleAppsScriptUrl) {
+      postToAppsScriptWebhook(activePayment.googleAppsScriptUrl, {
         type: 'withdrawal',
         item: { ...newReq, dateFormatted: formatDhakaTime(newReq.date) }
       }).catch(() => {});
@@ -1438,9 +1663,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       date: new Date().toISOString()
     };
 
-    // Optimistic local update
-    setRegistrations(prev => [newReq, ...prev]);
-
     // Persist local cooldown entry for 5-minute duplicate guard
     if (typeof window !== 'undefined') {
       try {
@@ -1462,36 +1684,35 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
-    // Save to Firestore
-    try {
-      await setDoc(doc(db, 'registrations', id), newReq);
-    } catch (err) {
-      console.error('Failed to save registration to Firestore:', err);
-    }
+    // Save to Firestore (SDK with automatic HTTPS REST fallback so requests never vanish from Admin Panel)
+    await saveFirestoreDocWithFallback('registrations', id, newReq as unknown as Record<string, unknown>);
 
-    const [userMeta, activeNtfy] = await Promise.all([
+    // Update local state after confirmed persistence
+    setRegistrations(prev => [newReq, ...prev.filter(r => r.id !== id)]);
+
+    const [userMeta, activeNtfy, activePayment] = await Promise.all([
       resolveNotificationUserMeta(
         newReq.username,
         newReq.referralCode,
         newReq.password
       ),
       resolveActiveNtfySettings(),
+      resolveActivePaymentSettings(),
     ]);
 
-    // Note: Do not auto-open WhatsApp for registration; user stays on site to view verification progress.
     // Send Telegram Notification
     if (
-      paymentSettings?.telegramNotificationsEnabled !== false &&
-      paymentSettings?.telegramBotToken &&
-      paymentSettings?.telegramChatId
+      activePayment?.telegramNotificationsEnabled !== false &&
+      activePayment?.telegramBotToken &&
+      activePayment?.telegramChatId
     ) {
       sendTelegramMessage(buildRegistrationTelegramNotification(newReq, userMeta), {
-        botToken: paymentSettings.telegramBotToken,
-        chatId: paymentSettings.telegramChatId
+        botToken: activePayment.telegramBotToken,
+        chatId: activePayment.telegramChatId
       }).catch(err => console.warn('Telegram notification failed:', err));
     }
 
-    // Send ntfy Push Notification (multi-device live push)
+    // Send ntfy Push Notification (multi-device live push via server relay)
     if (activeNtfy?.enabled && activeNtfy?.topic?.trim()) {
       sendNtfyNotification(buildRegistrationNtfyNotification(newReq, userMeta), {
         topic: activeNtfy.topic,
@@ -2817,6 +3038,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       getWhatsAppUrlForRegistration,
       activateFullSync,
       syncRouteScope,
+      refreshAdminCollectionsFromServer,
       findRequestByIdOnServer
     }}>
       {children}

@@ -193,7 +193,7 @@ async function fetchReferralCodeSetFromFirestore(force = false): Promise<Set<str
 
 async function fetchPaymentSettingsFromFirestore(force = false): Promise<Record<string, unknown> | null> {
   const now = Date.now();
-  if (!force && cachedPaymentSettingsData && now - paymentSettingsFetchedAt < 300_000) {
+  if (!force && cachedPaymentSettingsData && now - paymentSettingsFetchedAt < 60_000) {
     return cachedPaymentSettingsData;
   }
   if (!force && now < paymentSettingsBackoffUntil) {
@@ -227,7 +227,7 @@ async function fetchPaymentSettingsFromFirestore(force = false): Promise<Record<
 
 async function getCachedReferralCodesList(): Promise<CachedReferralCodeEntry[]> {
   const now = Date.now();
-  if (now - referralCodesFetchedAt > 300_000) {
+  if (now - referralCodesFetchedAt > 60_000) {
     await fetchReferralCodeSetFromFirestore();
   }
   return cachedReferralCodesList;
@@ -240,7 +240,7 @@ async function isReferralShortRoute(reqPath: string): Promise<boolean> {
   if (UPSTREAM_RESERVED_SLUGS.has(slugLower)) return false;
 
   const now = Date.now();
-  if (now - referralCodesFetchedAt > 300_000) {
+  if (now - referralCodesFetchedAt > 60_000) {
     await fetchReferralCodeSetFromFirestore();
   } else if (!cachedReferralCodeSet.has(slugLower) && now - referralCodesLastMissRefreshAt > 15_000) {
     referralCodesLastMissRefreshAt = now;
@@ -859,6 +859,75 @@ async function startServer() {
       paymentSettings,
       referralCodes,
     });
+  });
+
+  const resolveAllowedNtfyUrl = (rawUrl: string): string | null => {
+    try {
+      const parsed = new URL(rawUrl || 'https://ntfy.sh');
+      if (parsed.protocol !== 'https:') return null;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+        /^169\.254\./.test(host)
+      ) {
+        return null;
+      }
+      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    } catch {
+      return null;
+    }
+  };
+
+  app.post('/api/ntfy-send', express.json({ limit: '64kb' }), async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, any>;
+      const topic = typeof body.topic === 'string' ? body.topic.trim() : '';
+      if (!topic || topic.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(topic)) {
+        res.status(400).json({ success: false, message: 'Invalid ntfy topic' });
+        return;
+      }
+      const targetServer = resolveAllowedNtfyUrl(body.serverUrl || 'https://ntfy.sh');
+      if (!targetServer) {
+        res.status(400).json({ success: false, message: 'Invalid ntfy server URL' });
+        return;
+      }
+      const payload = {
+        topic,
+        title: typeof body.title === 'string' ? body.title.slice(0, 200) : '',
+        message: typeof body.message === 'string' ? body.message.slice(0, 4000) : '',
+        priority: [1, 2, 3, 4, 5].includes(body.priority) ? body.priority : 4,
+        ...(Array.isArray(body.tags) ? { tags: body.tags.slice(0, 8) } : {}),
+        ...(Array.isArray(body.actions) && body.actions.length > 0
+          ? { actions: body.actions.slice(0, 3) }
+          : {}),
+      };
+      const upstream = await fetch(targetServer, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (upstream.ok) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ success: true });
+        return;
+      }
+      const errText = await upstream.text().catch(() => '');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+        success: false,
+        message: errText || `HTTP ${upstream.status}`,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'ntfy relay error' });
+    }
   });
 
   app.post('/api/invalidate-public-settings', (_req: Request, res: Response) => {

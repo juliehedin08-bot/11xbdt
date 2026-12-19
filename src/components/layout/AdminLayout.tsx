@@ -14,14 +14,26 @@ import {
   Video,
   FileSpreadsheet,
   Ticket,
-  Gamepad2
+  Gamepad2,
+  RefreshCw
 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useAppContext } from '../../context/AppContext';
 import { BrandLogo } from '../brand/BrandLogo';
 import { SecretNtfyModal } from '../admin/SecretNtfyModal';
 
 export default function AdminLayout() {
-  const { isAdmin, logoutAdmin, deposits, withdrawals, registrations, referralCodes, games } = useAppContext();
+  const {
+    isAdmin,
+    logoutAdmin,
+    deposits,
+    withdrawals,
+    registrations,
+    referralCodes,
+    games,
+    refreshAdminCollectionsFromServer,
+  } = useAppContext();
+  const [isRefreshingData, setIsRefreshingData] = useState(false);
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [ntfyModalOpen, setNtfyModalOpen] = useState(false);
@@ -292,7 +304,29 @@ export default function AdminLayout() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3">
+            {/* Manual Live Sync Refresh Button */}
+            <button
+              type="button"
+              onClick={async () => {
+                if (isRefreshingData) return;
+                setIsRefreshingData(true);
+                try {
+                  await refreshAdminCollectionsFromServer();
+                  toast.success('লাইভ ডাটা আপডেট হয়েছে');
+                } catch {
+                  toast.error('ডাটা রিফ্রেশ করতে সমস্যা হয়েছে');
+                } finally {
+                  setIsRefreshingData(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer"
+              title="সার্ভার থেকে লাইভ ডাটা রিফ্রেশ করুন"
+            >
+              <RefreshCw size={13} className={isRefreshingData ? 'animate-spin' : ''} />
+              <span className="hidden sm:inline">রিফ্রেশ</span>
+            </button>
+
             {/* Quick Link to Main Site */}
             <Link
               to="/"

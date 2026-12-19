@@ -54,23 +54,53 @@ export async function sendNtfyNotification(
 
   const rawServer = (config?.serverUrl || DEFAULT_NTFY_SERVER_URL).trim();
   const baseUrl = (rawServer || DEFAULT_NTFY_SERVER_URL).replace(/\/+$/, '');
-
   const actions = (payload.actions || []).slice(0, 3);
 
+  const requestBody = {
+    topic,
+    title: payload.title,
+    message: payload.message,
+    priority: payload.priority ?? 4,
+    tags: payload.tags,
+    ...(actions.length > 0 ? { actions } : {}),
+  };
+
+  // Primary: same-origin server-side relay (avoids ntfy.sh 403 Origin block on custom/Pages domains)
+  try {
+    const relayRes = await fetch('/api/ntfy-send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ...requestBody,
+        serverUrl: baseUrl,
+      }),
+    });
+
+    if (relayRes.ok) {
+      return { success: true };
+    }
+
+    if (relayRes.status !== 404 && relayRes.status !== 405) {
+      const relayJson = await relayRes.json().catch(() => null);
+      return {
+        success: false,
+        message: relayJson?.message || `HTTP ${relayRes.status}`,
+      };
+    }
+  } catch {
+    // Relay unavailable; fall through to direct fetch
+  }
+
+  // Fallback: direct POST (works on environments without /api/ntfy-send)
   try {
     const response = await fetch(baseUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        topic,
-        title: payload.title,
-        message: payload.message,
-        priority: payload.priority ?? 4,
-        tags: payload.tags,
-        ...(actions.length > 0 ? { actions } : {}),
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     if (response.ok) {

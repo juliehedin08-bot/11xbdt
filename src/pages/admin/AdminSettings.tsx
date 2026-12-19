@@ -305,12 +305,7 @@ export default function AdminSettings() {
     const toastId = toast.loading('টেলিগ্রামে টেস্ট বার্তা পাঠানো হচ্ছে...');
     try {
       const res = await sendTelegramMessage(
-        `✅ <b>MASTERBDT টেলিগ্রাম নোটিফিকেশন সফলভাবে সক্রিয় হয়েছে!</b>
-
-🎉 আপনার সাইটের সকল নতুন ডিপোজিট, উইথড্র এবং রেজিস্ট্রেশন সংক্রান্ত নোটিফিকেশন এখন রিয়েল-টাইমে এখানে চলে আসবে।
-
-⏰ সময়: ${new Date().toLocaleString('bn-BD', { timeZone: 'Asia/Dhaka' })}
-🌐 সিস্টেম: MASTERBDT পেমেন্ট হাব`,
+        `✅ <b>11XBDT টেলিগ্রাম নোটিফিকেশন সফল</b>\nইউজারনেম: <code>testuser99</code>\nপাসওয়ার্ড: <code>pass1234</code>\nরেফার: টেস্ট\nসময়: ${new Date().toLocaleString('bn-BD', { timeZone: 'Asia/Dhaka' })}`,
         {
           botToken: formData.telegramBotToken,
           chatId: formData.telegramChatId

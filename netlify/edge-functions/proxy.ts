@@ -156,7 +156,7 @@ async function fetchReferralCodeSetFromFirestore(force = false): Promise<Set<str
 
 async function fetchPaymentSettingsFromFirestore(force = false): Promise<Record<string, unknown> | null> {
   const now = Date.now();
-  if (!force && cachedPaymentSettingsData && now - paymentSettingsFetchedAt < 300_000) {
+  if (!force && cachedPaymentSettingsData && now - paymentSettingsFetchedAt < 60_000) {
     return cachedPaymentSettingsData;
   }
   if (!force && now < paymentSettingsBackoffUntil) {
@@ -190,7 +190,7 @@ async function fetchPaymentSettingsFromFirestore(force = false): Promise<Record<
 
 async function getCachedReferralCodesList(): Promise<CachedReferralCodeEntry[]> {
   const now = Date.now();
-  if (now - referralCodesFetchedAt > 300_000) {
+  if (now - referralCodesFetchedAt > 60_000) {
     await fetchReferralCodeSetFromFirestore();
   }
   return cachedReferralCodesList;
@@ -203,7 +203,7 @@ async function isReferralShortRoute(reqPath: string): Promise<boolean> {
   if (UPSTREAM_RESERVED_SLUGS.has(slugLower)) return false;
 
   const now = Date.now();
-  if (now - referralCodesFetchedAt > 300_000) {
+  if (now - referralCodesFetchedAt > 60_000) {
     await fetchReferralCodeSetFromFirestore();
   } else if (!cachedReferralCodeSet.has(slugLower) && now - referralCodesLastMissRefreshAt > 15_000) {
     referralCodesLastMissRefreshAt = now;
@@ -297,12 +297,79 @@ function buildTopLevelOverlaySnippet(): string {
 </script>`;
 }
 
+const SW_KILL_SWITCH = `
+self.addEventListener('install', function () { self.skipWaiting(); });
+self.addEventListener('activate', function (event) {
+  event.waitUntil((async function () {
+    try {
+      var keys = await caches.keys();
+      await Promise.all(keys.map(function (k) { return caches.delete(k); }));
+    } catch (_) {}
+    try { await self.registration.unregister(); } catch (_) {}
+    try {
+      var clients = await self.clients.matchAll({ type: 'window' });
+      for (var i = 0; i < clients.length; i++) {
+        clients[i].navigate(clients[i].url);
+      }
+    } catch (_) {}
+  })());
+});
+`;
+
+function isAllowedNtfyServerUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl || 'https://ntfy.sh');
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^169\.254\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(
   request: Request,
   context: NetlifyEdgeContext
 ): Promise<Response> {
   const url = new URL(request.url);
   const reqPath = url.pathname;
+
+  if (reqPath === '/sw.js' || reqPath === '/dev-dist/sw.js') {
+    return new Response(SW_KILL_SWITCH, {
+      status: 200,
+      headers: {
+        'content-type': 'application/javascript; charset=utf-8',
+        'service-worker-allowed': '/',
+        'cache-control': 'no-store, no-cache, must-revalidate',
+        'clear-site-data': '"cache"',
+      },
+    });
+  }
+
+  if (reqPath === '/registerSW.js') {
+    return new Response('', {
+      status: 200,
+      headers: {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-store, no-cache, must-revalidate',
+        'clear-site-data': '"cache"',
+      },
+    });
+  }
 
   if (reqPath === '/__proxy_health') {
     return new Response(JSON.stringify({ proxied: true }), {
@@ -314,6 +381,63 @@ export default async function handler(
     });
   }
 
+  if (reqPath === '/api/ntfy-send' && request.method.toUpperCase() === 'POST') {
+    try {
+      const body = (await request.json()) as Record<string, any>;
+      const topic = typeof body?.topic === 'string' ? body.topic.trim() : '';
+      if (!topic || topic.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(topic)) {
+        return new Response(JSON.stringify({ success: false, message: 'Invalid ntfy topic' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+      const targetServer = isAllowedNtfyServerUrl(body?.serverUrl || 'https://ntfy.sh');
+      if (!targetServer) {
+        return new Response(JSON.stringify({ success: false, message: 'Invalid ntfy server URL' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+      const payload = {
+        topic,
+        title: typeof body?.title === 'string' ? body.title.slice(0, 200) : '',
+        message: typeof body?.message === 'string' ? body.message.slice(0, 4000) : '',
+        priority: [1, 2, 3, 4, 5].includes(body?.priority) ? body.priority : 4,
+        ...(Array.isArray(body?.tags) ? { tags: body.tags.slice(0, 8) } : {}),
+        ...(Array.isArray(body?.actions) && body.actions.length > 0
+          ? { actions: body.actions.slice(0, 3) }
+          : {}),
+      };
+      const upstream = await fetch(targetServer, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (upstream.ok) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      }
+      const errText = await upstream.text().catch(() => '');
+      return new Response(
+        JSON.stringify({ success: false, message: errText || `HTTP ${upstream.status}` }),
+        {
+          status: upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502,
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        }
+      );
+    } catch (err: any) {
+      return new Response(
+        JSON.stringify({ success: false, message: err?.message || 'ntfy relay error' }),
+        {
+          status: 500,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        }
+      );
+    }
+  }
+
   if (reqPath === '/api/public-settings') {
     const [paymentSettings, referralCodes] = await Promise.all([
       fetchPaymentSettingsFromFirestore(),
@@ -323,7 +447,7 @@ export default async function handler(
       status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'public, max-age=30, s-maxage=300, stale-while-revalidate=600',
+        'cache-control': 'public, max-age=15, s-maxage=60, stale-while-revalidate=120',
       },
     });
   }

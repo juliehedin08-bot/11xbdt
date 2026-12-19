@@ -15,14 +15,25 @@ function shouldRedirectProxyFrame(): boolean {
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   navigator.serviceWorker
     .getRegistrations()
-    .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+    .then(async (regs) => {
+      const hadSw = regs.length > 0;
+      await Promise.all(regs.map((r) => r.unregister()));
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if (hadSw) {
+        try {
+          if (sessionStorage.getItem('sw_cleanup_reloaded') !== '1') {
+            sessionStorage.setItem('sw_cleanup_reloaded', '1');
+            window.location.reload();
+          }
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
+    })
     .catch(() => {});
-  if ('caches' in window) {
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
-      .catch(() => {});
-  }
 }
 
 if (!shouldRedirectProxyFrame()) {
